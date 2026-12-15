@@ -2,7 +2,8 @@ rules_version = '2';
 // Security rules for BOTH Splitwiser and Trip Wise (they share one Firebase project).
 // Paste this whole file into Firebase console → Firestore → Rules and publish.
 //
-// Splitwiser (unchanged, except 2 marked lines that let the trip creator's own linked phones read flights/hotels):
+// Splitwiser (unchanged, except 3 marked lines: the creator's own linked phones can read flights/hotels, and
+// nobody can ask to join Splitwiser when the creator keeps the costs private):
 // - Only people the trip creator has approved can see or change a trip.
 // - Joining needs the trip password AND the creator's approval.
 // - The creator can't approve more people than the trip's head count.
@@ -16,8 +17,9 @@ rules_version = '2';
 // - Works like WhatsApp group admins. Only ORGANISERS can add, change or delete anything in the plan.
 //   Organisers = the Splitwiser trip creator, the creator's other phones (linked with the creator code + trip password),
 //   and anyone an organiser appoints. Appointed organisers can edit the plan but can NOT see Splitwiser spending.
-// - Everyone else only reads: approved Splitwiser members, and GUESTS (e.g. older relatives) who join with
-//   the guest password AND an organiser's approval, up to the guest limit. Guests never see any Splitwiser data.
+// - Everyone else only reads: approved Splitwiser members, and people who join by NAME. Joining by name needs the link,
+//   a name on the trip's people list in Splitwiser, and the group password. One phone per name, so there can never be
+//   more people than names. They never see any Splitwiser data.
 // - Tickets (PDFs/photos): only organisers can add them. Each ticket can only be downloaded by the people it's for
 //   ("all" = everyone in the trip) and by organisers. Only genuine JPG photos and PDFs are accepted.
 // - No web links can be saved in the plan.
@@ -48,7 +50,11 @@ service cloud.firestore {
     // Organisers appointed by another organiser (like WhatsApp "make group admin").
     function isAdmin(t) { return signedIn() && exists(/databases/$(database)/documents/trips/$(t)/admins/$(request.auth.uid)); }
     function canPlan(t) { return isOwner(t) || isLinked(t) || isAdmin(t); }
-    function isGuest(t) { return signedIn() && exists(/databases/$(database)/documents/trips/$(t)/wise/access) && request.auth.uid in get(/databases/$(database)/documents/trips/$(t)/wise/access).data.guestUids; }
+    // People who joined Trip Wise by name. The names come from the trip's people list in Splitwiser (wise/roster), so
+    // Trip Wise can never have more people than the trip. One phone per name; an organiser can reset a name.
+    function rosterHas(t, k) { return k in get(/databases/$(database)/documents/trips/$(t)/wise/roster).data.names; }
+    function isGuest(t) { return signedIn() && exists(/databases/$(database)/documents/trips/$(t)/seated/$(request.auth.uid)) && seatMine(t, get(/databases/$(database)/documents/trips/$(t)/seated/$(request.auth.uid)).data.key); }
+    function seatMine(t, k) { return rosterHas(t, k) && exists(/databases/$(database)/documents/trips/$(t)/seats/$(k)) && get(/databases/$(database)/documents/trips/$(t)/seats/$(k)).data.uid == request.auth.uid; }
     function canSee(t) { return isMember(t) || canPlan(t) || isGuest(t); }
     function hhmm(v) { return v == '' || (v is string && v.matches('([01][0-9]|2[0-3]):[0-5][0-9]')); }
     function ymd(v) { return v == '' || (v is string && v.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')); }
@@ -122,7 +128,8 @@ service cloud.firestore {
       match /public/{d} { allow get: if signedIn(); allow write: if isOwner(t); }
       // Join requests: one per person (their own id). Created only with the right password.
       match /requests/{uid} {
-        allow create: if signedIn() && request.auth.uid == uid
+        // [Trip Wise addition] when the creator keeps costs private (costs == 'me'), nobody can ask to join Splitwiser.
+        allow create: if signedIn() && request.auth.uid == uid && tripDoc(t).get('costs', 'all') != 'me'
           && request.resource.data.keys().hasOnly(['name', 'pw', 'at', 'status'])
           && request.resource.data.status == 'pending'
           && request.resource.data.name is string && request.resource.data.name.size() <= 40 && noLink(request.resource.data.name)
@@ -167,19 +174,19 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['code', 'pw', 'name', 'at'])
           && nameOk(request.resource.data.name)
           && request.resource.data.code == get(/databases/$(database)/documents/config/app).data.creatorCode
-          && request.resource.data.pw == get(/databases/$(database)/documents/trips/$(t)/private/join).data.pw;
+          && (request.resource.data.pw == get(/databases/$(database)/documents/trips/$(t)/private/join).data.pw || request.resource.data.pw == get(/databases/$(database)/documents/trips/$(t)/wise/key).data.pw);
         allow get: if signedIn() && (request.auth.uid == u || canPlan(t));
         allow list: if canPlan(t);
         allow delete: if signedIn() && (request.auth.uid == u || isOwner(t) || isLinked(t));
         allow update: if false;
       }
       // Appointed organisers ("admins"): only an organiser can appoint one, and only someone already in the trip
-      // (an approved guest or Splitwiser member). Any organiser can remove them; they can also step down.
+      // (someone who joined by name, or a Splitwiser member). Any organiser can remove them; they can also step down.
       match /admins/{u} {
         allow create: if canPlan(t)
           && request.resource.data.keys().hasOnly(['name', 'by', 'at'])
           && request.resource.data.by == request.auth.uid && nameOk(request.resource.data.name)
-          && (u in tripDoc(t).memberUids || (exists(/databases/$(database)/documents/trips/$(t)/wise/access) && u in get(/databases/$(database)/documents/trips/$(t)/wise/access).data.guestUids));
+          && (u in tripDoc(t).memberUids || exists(/databases/$(database)/documents/trips/$(t)/seated/$(u)));
         allow get: if signedIn() && (request.auth.uid == u || canPlan(t));
         allow list: if canPlan(t);
         allow delete: if signedIn() && (request.auth.uid == u || canPlan(t));
@@ -187,15 +194,16 @@ service cloud.firestore {
       }
       // Trip Wise settings documents:
       //  pub    – trip name/dates/organiser name for the guest join screen (anyone with the link)
-      //  key    – the guest password (organisers only)
-      //  access – approved guest list + guest limit (organisers; each guest can read it to check they're in)
+      //  key    – the group password (organisers only)
+      //  roster – the names allowed in, copied from the trip's people in Splitwiser (organisers only; never more than the trip's head count)
+      //  costs  – view-only summary of the costs, there only while the creator has the switch on
       //  info   – help info (time zone, organiser phone, emergency notes) for everyone in the trip
       match /wise/{d} {
         allow get: if signedIn() && (
           d == 'pub'
           || (d == 'key' && canPlan(t))
-          || (d == 'access' && (canPlan(t) || request.auth.uid in resource.data.guestUids))
-          || (d == 'info' && canSee(t)));
+          || (d in ['roster', 'access'] && canPlan(t))
+          || (d in ['info', 'costs'] && canSee(t)));
         allow list: if false;
         allow delete: if canPlan(t);
         allow create, update: if canPlan(t) && (
@@ -204,26 +212,48 @@ service cloud.firestore {
             && txt(request.resource.data, 'orgName', 40))
           || (d == 'key' && request.resource.data.keys().hasOnly(['pw'])
             && request.resource.data.pw is string && request.resource.data.pw.size() >= 6 && request.resource.data.pw.size() <= 40)
-          || (d == 'access' && request.resource.data.keys().hasOnly(['guestUids', 'guests', 'max'])
-            && request.resource.data.max is int && request.resource.data.max >= 1 && request.resource.data.max <= 50
-            && request.resource.data.guestUids is list && request.resource.data.guestUids.size() <= request.resource.data.max
-            && request.resource.data.guests is list && request.resource.data.guests.size() <= 50)
+          || (d == 'roster' && (isOwner(t) || isLinked(t)) && request.resource.data.keys().hasOnly(['names', 'show', 'at'])
+            && request.resource.data.names is list && request.resource.data.names.size() <= tripDoc(t).pax
+            && request.resource.data.show is list && request.resource.data.show.size() == request.resource.data.names.size())
+          // The creator can share a summary of the costs (totals, shares, who pays whom). Never the entries themselves.
+          || (d == 'costs' && isOwner(t) && tripDoc(t).get('shareCosts', false) == true
+            && request.resource.data.keys().hasOnly(['total', 'missing', 'people', 'pays', 'at'])
+            && request.resource.data.people is list && request.resource.data.people.size() <= 60
+            && request.resource.data.pays is list && request.resource.data.pays.size() <= 60)
           || (d == 'info' && request.resource.data.keys().hasOnly(['tz', 'orgName', 'orgPhone', 'emergency', 'syncAt', 'countries'])
             && (!request.resource.data.keys().hasAny(['countries']) || (request.resource.data.countries is list && request.resource.data.countries.size() <= 20))
             && (!request.resource.data.keys().hasAny(['tz']) || (request.resource.data.tz is string && request.resource.data.tz.matches('[A-Za-z_/+-]{1,40}')))
             && txt(request.resource.data, 'orgName', 40) && txt(request.resource.data, 'orgPhone', 40) && txt(request.resource.data, 'emergency', 1000))
         );
       }
-      // Guest join requests: one per person. Created only with the right guest password; an organiser approves.
-      match /guests/{u} {
-        allow create: if signedIn() && request.auth.uid == u
-          && request.resource.data.keys().hasOnly(['name', 'pw', 'at', 'status'])
-          && request.resource.data.status == 'pending' && nameOk(request.resource.data.name)
-          && exists(/databases/$(database)/documents/trips/$(t)/wise/key)
-          && request.resource.data.pw == get(/databases/$(database)/documents/trips/$(t)/wise/key).data.pw;
+      // Joining by name: needs the link, a name on the list (exactly as the organiser set it) and the group password.
+      // seats/<name>  – who has taken that name. Only one phone per name: a taken name can't be taken again until it's reset.
+      // seated/<user> – which name that phone has. Both are written together, and a phone can only hold one name.
+      match /seats/{k} {
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'pw', 'at'])
+          && request.resource.data.uid == request.auth.uid && nameOk(request.resource.data.name)
+          && rosterHas(t, k)
+          && request.resource.data.pw == get(/databases/$(database)/documents/trips/$(t)/wise/key).data.pw
+          && getAfter(/databases/$(database)/documents/trips/$(t)/seated/$(request.auth.uid)).data.key == k
+          && (!exists(/databases/$(database)/documents/trips/$(t)/seated/$(request.auth.uid)) || get(/databases/$(database)/documents/trips/$(t)/seated/$(request.auth.uid)).data.key == k
+            || !existsAfter(/databases/$(database)/documents/trips/$(t)/seats/$(get(/databases/$(database)/documents/trips/$(t)/seated/$(request.auth.uid)).data.key)));
+        allow get: if signedIn() && (resource.data.uid == request.auth.uid || canPlan(t));
+        allow list: if canPlan(t);
+        allow delete: if signedIn() && (resource.data.uid == request.auth.uid || canPlan(t));
+        allow update: if false;
+      }
+      match /seated/{u} {
+        allow create, update: if signedIn() && request.auth.uid == u
+          && request.resource.data.keys().hasOnly(['key', 'at']) && request.resource.data.key is string
+          && getAfter(/databases/$(database)/documents/trips/$(t)/seats/$(request.resource.data.key)).data.uid == request.auth.uid;
         allow get: if signedIn() && (request.auth.uid == u || canPlan(t));
-        allow list, update: if canPlan(t);
+        allow list: if false;
         allow delete: if signedIn() && (request.auth.uid == u || canPlan(t));
+      }
+      // Old approve-each-guest requests (before 16 Dec 2026): no new ones; can only be tidied away.
+      match /guests/{u} {
+        allow list, delete: if canPlan(t);
       }
       // Ticket files, in pieces: <id> (first piece), <id>-1…<id>-11 (rest of a big PDF), <id>-p1…<id>-p6 (page pictures).
       // Downloadable only by the people the ticket is for ("all" = everyone in the trip) and organisers.

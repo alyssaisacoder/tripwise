@@ -48,7 +48,8 @@ service cloud.firestore {
     // The creator's own other phones, linked with the creator code + the Splitwiser trip password.
     function isLinked(t) { return signedIn() && exists(/databases/$(database)/documents/trips/$(t)/linked/$(request.auth.uid)); }
     // Organisers appointed by another organiser (like WhatsApp "make group admin").
-    function isAdmin(t) { return signedIn() && exists(/databases/$(database)/documents/trips/$(t)/admins/$(request.auth.uid)); }
+    // Only counts while they're still in the trip: taking someone off the trip also ends their organiser rights.
+    function isAdmin(t) { return signedIn() && exists(/databases/$(database)/documents/trips/$(t)/admins/$(request.auth.uid)) && (isMember(t) || isGuest(t)); }
     function canPlan(t) { return isOwner(t) || isLinked(t) || isAdmin(t); }
     // People who joined Trip Wise by name. The names come from the trip's people list in Splitwiser (wise/roster), so
     // Trip Wise can never have more people than the trip. One phone per name; an organiser can reset a name.
@@ -175,8 +176,9 @@ service cloud.firestore {
           && nameOk(request.resource.data.name)
           && request.resource.data.code == get(/databases/$(database)/documents/config/app).data.creatorCode
           && (request.resource.data.pw == get(/databases/$(database)/documents/trips/$(t)/private/join).data.pw || request.resource.data.pw == get(/databases/$(database)/documents/trips/$(t)/wise/key).data.pw);
-        allow get: if signedIn() && (request.auth.uid == u || canPlan(t));
-        allow list: if canPlan(t);
+        // These records hold the creator code, so appointed organisers can't read them (it would let them see the costs).
+        allow get: if signedIn() && (request.auth.uid == u || isOwner(t) || isLinked(t));
+        allow list: if isOwner(t) || isLinked(t);
         allow delete: if signedIn() && (request.auth.uid == u || isOwner(t) || isLinked(t));
         allow update: if false;
       }
@@ -203,15 +205,17 @@ service cloud.firestore {
           d == 'pub'
           || (d == 'key' && canPlan(t))
           || (d in ['roster', 'access'] && canPlan(t))
-          || (d in ['info', 'costs'] && canSee(t)));
+          || (d == 'info' && canSee(t))
+          // The cost summary can only be read while the creator's switch is on.
+          || (d == 'costs' && canSee(t) && (resource == null || tripDoc(t).get('shareCosts', false) == true || isOwner(t))));
         allow list: if false;
-        allow delete: if canPlan(t);
+        allow delete: if isOwner(t) || isLinked(t) || (canPlan(t) && d == 'access');
         allow create, update: if canPlan(t) && (
           (d == 'pub' && request.resource.data.keys().hasOnly(['name', 'start', 'end', 'orgName', 'at'])
             && txt(request.resource.data, 'name', 120) && ymd(request.resource.data.get('start', '')) && ymd(request.resource.data.get('end', ''))
             && txt(request.resource.data, 'orgName', 40))
           || (d == 'key' && request.resource.data.keys().hasOnly(['pw'])
-            && request.resource.data.pw is string && request.resource.data.pw.size() >= 6 && request.resource.data.pw.size() <= 40)
+            && request.resource.data.pw is string && request.resource.data.pw.size() >= 8 && request.resource.data.pw.size() <= 40)
           || (d == 'roster' && (isOwner(t) || isLinked(t)) && request.resource.data.keys().hasOnly(['names', 'show', 'at'])
             && request.resource.data.names is list && request.resource.data.names.size() <= tripDoc(t).pax
             && request.resource.data.show is list && request.resource.data.show.size() == request.resource.data.names.size())

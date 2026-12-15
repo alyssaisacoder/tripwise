@@ -1,0 +1,777 @@
+// Trip Wise core: dates, the day-by-day schedule, and the on-phone question answerer.
+// Pure functions only (no page, no database), so they work offline and can be tested.
+
+export const KINDS = {
+  wake: { l: 'Wake-up', icon: '⏰', title: 'Wake up', repeat: true },
+  meal: { l: 'Meal', icon: '🍚', title: 'Breakfast', repeat: true },
+  meet: { l: 'Meet-up', icon: '👋', title: 'Meet in the lobby', repeat: true },
+  activity: { l: 'Activity', icon: '📍', title: '' },
+  transport: { l: 'Train / bus / car', icon: '🚆', title: '' },
+  flight: { l: 'Flight', icon: '✈️', title: 'Flight' },
+  hotel: { l: 'Hotel', icon: '🏨', title: '' },
+  note: { l: 'Notice', icon: '📢', title: '', repeat: true },
+  free: { l: 'Free time', icon: '☕', title: 'Free time', repeat: true }
+};
+export const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WDL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const pad = n => String(n).padStart(2, '0');
+export const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+export const isTime = s => /^([01]\d|2[0-3]):[0-5]\d$/.test(s || '');
+export function addDays(ymd, n) { const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+export function diffDays(a, b) { return Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 864e5); }
+export function wday(ymd) { return new Date(ymd + 'T12:00:00Z').getUTCDay(); }
+export const toMin = t => isTime(t) ? +t.slice(0, 2) * 60 + +t.slice(3) : null;
+
+// Countries → time zone (for the trip's local clock). Organisers can change it.
+export const COUNTRY_TZ = {
+  JP: 'Asia/Tokyo', KR: 'Asia/Seoul', CN: 'Asia/Shanghai', TW: 'Asia/Taipei', HK: 'Asia/Hong_Kong', MO: 'Asia/Macau', TH: 'Asia/Bangkok',
+  MY: 'Asia/Kuala_Lumpur', ID: 'Asia/Jakarta', VN: 'Asia/Ho_Chi_Minh', PH: 'Asia/Manila', KH: 'Asia/Phnom_Penh', MM: 'Asia/Yangon', LA: 'Asia/Vientiane',
+  BN: 'Asia/Brunei', SG: 'Asia/Singapore', IN: 'Asia/Kolkata', LK: 'Asia/Colombo', MV: 'Indian/Maldives', NP: 'Asia/Kathmandu', AE: 'Asia/Dubai',
+  TR: 'Europe/Istanbul', AU: 'Australia/Sydney', NZ: 'Pacific/Auckland', GB: 'Europe/London', FR: 'Europe/Paris', IT: 'Europe/Rome', DE: 'Europe/Berlin',
+  ES: 'Europe/Madrid', NL: 'Europe/Amsterdam', AT: 'Europe/Vienna', PT: 'Europe/Lisbon', GR: 'Europe/Athens', FI: 'Europe/Helsinki', IE: 'Europe/Dublin',
+  CH: 'Europe/Zurich', NO: 'Europe/Oslo', SE: 'Europe/Stockholm', DK: 'Europe/Copenhagen', IS: 'Atlantic/Reykjavik', CZ: 'Europe/Prague',
+  US: 'America/Los_Angeles', CA: 'America/Toronto', MX: 'America/Mexico_City', EG: 'Africa/Cairo', ZA: 'Africa/Johannesburg', SA: 'Asia/Riyadh', QA: 'Asia/Qatar'
+};
+export const TZ_PLACE = {
+  'Asia/Tokyo': 'Japan', 'Asia/Seoul': 'Korea', 'Asia/Shanghai': 'China', 'Asia/Taipei': 'Taiwan', 'Asia/Hong_Kong': 'Hong Kong', 'Asia/Bangkok': 'Thailand',
+  'Asia/Kuala_Lumpur': 'Malaysia', 'Asia/Jakarta': 'Jakarta', 'Asia/Ho_Chi_Minh': 'Vietnam', 'Asia/Manila': 'the Philippines', 'Asia/Singapore': 'Singapore',
+  'Europe/London': 'the UK', 'Europe/Paris': 'France', 'Australia/Sydney': 'Sydney'
+};
+export function tzGuess(countries) { const c = (countries || []).find(x => x !== 'SG') || (countries || [])[0]; return COUNTRY_TZ[c] || 'Asia/Singapore'; }
+
+// The trip's local date and time right now.
+export function nowIn(tz, at = new Date()) {
+  let p; try { p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at).map(x => [x.type, x.value])); }
+  catch (e) { return nowIn('Asia/Singapore', at); }
+  return { date: `${p.year}-${p.month}-${p.day}`, min: (+p.hour % 24) * 60 + +p.minute };
+}
+
+// ---- wording ----
+export function t12(t) { if (!isTime(t)) return ''; let h = +t.slice(0, 2); const m = t.slice(3); const ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return `${h}:${m} ${ap}`; }
+export function dShort(ymd) { if (!isDate(ymd)) return ''; return `${WD[wday(ymd)]} ${+ymd.slice(8)} ${MON[+ymd.slice(5, 7) - 1]}`; }
+export function dLong(ymd) { if (!isDate(ymd)) return ''; return `${WDL[wday(ymd)]} ${+ymd.slice(8)} ${MON[+ymd.slice(5, 7) - 1]}`; }
+// "today (Thu 24 Dec)", "tomorrow (Fri 25 Dec)", "on Sat 26 Dec"
+export function dayWords(day, today) {
+  const n = diffDays(today, day);
+  if (n === 0) return `today (${dShort(day)})`; if (n === 1) return `tomorrow (${dShort(day)})`; if (n === -1) return `yesterday (${dShort(day)})`;
+  return `on ${dShort(day)}`;
+}
+export function dayTitle(day, today) {
+  const n = diffDays(today, day);
+  return (n === 0 ? 'Today · ' : n === 1 ? 'Tomorrow · ' : n === -1 ? 'Yesterday · ' : '') + dLong(day);
+}
+export const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+
+// ---- schedule ----
+// Turns saved plan entries into the things happening on one day, in time order.
+// Hotels appear as "Check in" on the first day and "Check out" on the last; flights also show their arrival.
+export function eventsOn(entries, day) {
+  const out = [];
+  for (const e of entries || []) {
+    if (!e || e.hidden || !isDate(e.date)) continue;
+    if (e.kind === 'hotel') {
+      if (e.date === day) out.push({ ...ev(e, 'in'), title: 'Check in: ' + e.title, time: e.time || '', endTime: '' });
+      if (e.until === day) out.push({ ...ev(e, 'out'), title: 'Check out: ' + e.title, time: e.endTime || '', endTime: '' });
+      continue;
+    }
+    if (e.kind === 'flight') {
+      if (e.date === day) out.push(ev(e, 'dep'));
+      if (isDate(e.arrDate) && e.arrDate !== e.date && e.arrDate === day) out.push({ ...ev(e, 'arr'), title: 'Arrive: ' + e.title, time: e.arrTime || '', endTime: '' });
+      continue;
+    }
+    const rep = KINDS[e.kind]?.repeat && isDate(e.until) && e.until > e.date;
+    if (Array.isArray(e.skip) && e.skip.includes(day)) continue;
+    if (e.date === day || (rep && day > e.date && day <= e.until)) out.push(ev(e, ''));
+  }
+  return out.sort((a, b) => (toMin(a.time) ?? -1) - (toMin(b.time) ?? -1) || order(a) - order(b) || a.title.localeCompare(b.title));
+}
+const ORDER = { note: 0, wake: 1, meal: 2, meet: 3, transport: 4, flight: 4, activity: 5, free: 6, hotel: 7 };
+const order = x => ORDER[x.kind] ?? 9;
+function ev(e, sub) {
+  return { key: e.id + (sub ? ':' + sub : ''), id: e.id, kind: e.kind, sub, title: e.title || KINDS[e.kind]?.l || '', time: e.time || '', endTime: e.endTime || '', place: e.place || '', address: e.address || '',
+    meet: e.meet || '', meetTime: e.meetTime || '', bring: e.bring || '', notes: e.notes || '', from: e.from || '', to: e.to || '', e };
+}
+// The hotel you sleep in on the night of `day`.
+export function hotelOn(entries, day) {
+  const hs = (entries || []).filter(e => e && !e.hidden && e.kind === 'hotel' && isDate(e.date));
+  return hs.find(h => h.date <= day && (isDate(h.until) ? day < h.until : day === h.date)) || null;
+}
+export function tripDays(entries, start, end) {
+  const ds = new Set();
+  for (const e of entries || []) { if (!e || e.hidden || !isDate(e.date)) continue; ds.add(e.date); if (isDate(e.until)) ds.add(e.until); if (isDate(e.arrDate)) ds.add(e.arrDate); }
+  let a = isDate(start) ? start : [...ds].sort()[0], b = isDate(end) ? end : [...ds].sort().pop();
+  for (const d of ds) { if (!a || d < a) a = d; if (!b || d > b) b = d; }
+  if (!a) return [];
+  const out = []; for (let d = a; d <= b && out.length < 120; d = addDays(d, 1)) out.push(d); return out;
+}
+// Everything from now onwards (current day after `min`, then later days).
+export function upcoming(entries, now, days, filter = () => true, limit = 3) {
+  const out = []; const last = days.length ? days[days.length - 1] : now.date;
+  for (let d = now.date; d <= last && out.length < limit; d = addDays(d, 1)) {
+    for (const x of eventsOn(entries, d)) {
+      if (!filter(x)) continue;
+      if (d === now.date) { const m = toMin(x.meetTime) ?? toMin(x.time); if (m == null || m < now.min) continue; }
+      out.push({ ...x, day: d }); if (out.length >= limit) break;
+    }
+  }
+  return out;
+}
+// Something happening right now (started, and its end time hasn't passed).
+// Outings with no end time count as "now" until the next plan that day starts (up to 10 hours).
+export function happeningNow(entries, now) {
+  const evs = eventsOn(entries, now.date);
+  return evs.filter((x, i) => {
+    const a = toMin(x.time); if (a == null || a > now.min) return false;
+    let b = toMin(x.endTime);
+    if (b == null) {
+      if (!['activity', 'free'].includes(x.kind)) return false;
+      const nx = evs.slice(i + 1).map(y => toMin(y.meetTime) ?? toMin(y.time)).filter(m => m != null && m > a);
+      b = Math.min(nx.length ? Math.min(...nx) : 1440, a + 600);
+    }
+    return now.min < b;
+  });
+}
+
+// ---- understanding questions ----
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+const WDAYS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+export function norm(q) {
+  return String(q || '').toLowerCase().replace(/[’‘`]/g, "'").replace(/[“”"?!,;()]/g, ' ').replace(/\.(?!\d)/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function pickYear(m, d, ctx) {
+  const base = +(ctx.start || ctx.now.date).slice(0, 4);
+  const cands = [base, base + 1, base - 1].map(y => `${y}-${pad(m)}-${pad(d)}`).filter(isDate);
+  const inTrip = cands.find(c => (!ctx.start || c >= ctx.start) && (!ctx.end || c <= ctx.end));
+  if (inTrip) return inTrip;
+  return cands.sort((a, b) => Math.abs(diffDays(ctx.now.date, a)) - Math.abs(diffDays(ctx.now.date, b)))[0];
+}
+// Which day the question is about, or null if it doesn't say.
+export function parseDay(s, ctx) {
+  const today = ctx.now.date;
+  if (/\bday after (tomorrow|tmr|tmrw|tml)\b/.test(s)) return addDays(today, 2);
+  if (/\b(tomorrow|tmr|tmrw|tml|tmw|tomoro|tomorow|tommorow|tommorrow|tomorrw|tomolo|2moro|2mr|tomorrow's)\b/.test(s)) return addDays(today, 1);
+  if (/\b(yesterday|ytd)\b/.test(s)) return addDays(today, -1);
+  if (/\bchristmas eve\b|\bxmas eve\b/.test(s)) return pickYear(12, 24, ctx);
+  if (/\bnew year'?s? eve\b|\bnye\b/.test(s)) return pickYear(12, 31, ctx);
+  if (/\b(christmas|xmas)( day)?\b/.test(s)) return pickYear(12, 25, ctx);
+  if (/\bnew year'?s?( day)?\b/.test(s)) return pickYear(1, 1, ctx);
+  let m;
+  if ((m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?(?: of)? (jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\b/))) return pickYear(MONTHS[m[2]], +m[1], ctx);
+  if ((m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]* (\d{1,2})(?:st|nd|rd|th)?\b/))) return pickYear(MONTHS[m[1]], +m[2], ctx);
+  if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})\b/))) return pickYear(+m[2], +m[1], ctx);
+  if ((m = s.match(/\bday (\d{1,2})\b/)) && ctx.start) return addDays(ctx.start, +m[1] - 1);
+  if (/\bfirst day\b/.test(s) && ctx.start) return ctx.start;
+  if (/\blast day\b/.test(s) && ctx.end) return ctx.end;
+  if ((m = s.match(/\b(?:the )?(\d{1,2})(st|nd|rd|th)\b/))) {
+    const d = +m[1]; const ref = ctx.start || today;
+    for (let x = ref; x <= (ctx.end || addDays(ref, 31)); x = addDays(x, 1)) if (+x.slice(8) === d) return x;
+  }
+  if ((m = s.match(/\b(next )?(sun|mon|tue|wed|thu|fri|sat)(day|days|nesday|rsday|urday|s|es|ur|urs)?\b/))) {
+    let n = (WDAYS[m[2]] - wday(today) + 7) % 7; if (m[1] && n === 0) n = 7; return addDays(today, n);
+  }
+  if (/\b(today|tonight|tonite|this morning|this afternoon|this evening|now)\b/.test(s)) return today;
+  return null;
+}
+
+const STOP = new Set(('what when where which who whom how is are was were be the a an to for at in on of our my your i me we us you must should need do does did go going '
+  + 'get got time times tomorrow today tonight tmr tmrw yesterday will can could would there it its this that these those and or with from up down please tell '
+  + 'about any have has had day days morning afternoon evening night leave start next plan plans eat food much many by am pm o clock clocks again there '
+  + 'christmas xmas eve new year years jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december '
+  + 'monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun first last week tonite').split(' '));
+function words(s) { return s.split(/[^a-z0-9']+/).filter(w => w.length >= 3 && !STOP.has(w)); }
+// Finds plan entries whose name or place matches words in the question (e.g. "Disney", "Chiikawa market").
+export function matchTitles(s, entries) {
+  const ws = words(s); if (!ws.length) return [];
+  const scored = [];
+  for (const e of entries || []) {
+    if (!e || e.hidden) continue;
+    const toks = v => String(v || '').toLowerCase().split(/[^a-z0-9']+/).filter(Boolean);
+    const tw = toks([e.title, e.flightNo].join(' ')), ow = toks([e.place, e.to, e.from, e.city, e.airline].join(' '));
+    const hit = (arr, w) => arr.some(h => h === w || (w.length >= 4 && (h.startsWith(w) || w.startsWith(h) && h.length >= 4)));
+    let sc = 0;
+    for (const w of ws) sc += hit(tw, w) ? 2 : hit(ow, w) ? 1 : 0;
+    if (sc) scored.push({ e, sc });
+  }
+  if (!scored.length) return [];
+  const best = Math.max(...scored.map(x => x.sc));
+  return scored.filter(x => x.sc === best).map(x => x.e);
+}
+
+const RX = {
+  ticket: /\b(ticket|tickets|e-?ticket|qr|qr code|boarding pass|boarding passes|pass|voucher)\b/,
+  help: /\b(lost|help|emergency|police|hospital|ambulance|sick|unwell|injured|hurt|doctor|clinic|contact|call|phone|number|organi[sz]er|missing|can'?t find|cannot find|where is everyone|separated)\b/,
+  timenow: /\b(what time is it|what'?s the time|time now|local time|current time|what is the time)\b/,
+  home: /\b(go(ing)? home|go back|fly(ing)? back|back to singapore|back home|flight home|return flight|when .*home)\b/,
+  wake: /\b(wake|waking|woke|wakeup|get up|getting up|alarm|rise)\b/,
+  meal: /\b(breakfast|brekkie|lunch|dinner|supper|brunch|eat|eating|meal|meals|food|hungry|makan|restaurant)\b/,
+  checkout: /\bcheck[\s-]?out\b|\bcheckout\b/,
+  checkin: /\bcheck[\s-]?in\b|\bcheckin\b/,
+  flight: /\b(flight|flights|fly|flying|plane|airport|terminal|gate|boarding|board|airline|seat|seats)\b/,
+  transport: /\b(train|trains|bus|buses|coach|taxi|cab|car|cars|transport|shinkansen|subway|metro|mrt|ferry|shuttle|drive|driving|station|jr|transfer|pick ?up)\b|\bhow (do|are|will) we (go|get|travel)\b/,
+  hotel: /\b(hotel|hotels|stay|staying|sleep|sleeping|room|airbnb|lodging|accommodation|accomodation|address|bed)\b/,
+  meet: /\b(meet|meeting|gather|gathering|assemble|lobby|meeting point|wait for)\b/,
+  bring: /\b(bring|pack|packing|carry|need to take|take along|wear|prepare|passport)\b/,
+  leave: /\b(leave|leaving|depart|departing|set off|go out|head out|move|moving|ready)\b/,
+  next: /\b(next|after this|after that|then|now|later|where are we|where we|where to|going)\b/,
+  plan: /\b(plan|plans|schedule|itinerary|programme|program|activities|activity|happening|doing|agenda|do)\b/
+};
+const MEALS = { breakfast: [/\b(breakfast|brekkie)\b/, 0, 11 * 60], lunch: [/\b(lunch|brunch)\b/, 11 * 60, 15 * 60], dinner: [/\b(dinner|supper)\b/, 16 * 60, 24 * 60] };
+
+function where(x) { return x.place || x.address || ''; }
+export function describe(x) {
+  // One plain sentence about an event, e.g. "Disney Sea at 9:00 am, at Maihama. Meet at the lobby at 8:30 am."
+  let s = x.title;
+  if (x.kind === 'transport' && (x.from || x.to) && !/→/.test(s)) { const tl = s.toLowerCase(); if (x.from && !tl.includes(x.from.toLowerCase())) s += ` from ${x.from}`; if (x.to && !tl.includes(x.to.toLowerCase())) s += ` to ${x.to}`; }
+  if (x.time) s += ` at ${t12(x.time)}`; if (x.endTime) s += ` until ${t12(x.endTime)}`;
+  const w = where(x); if (w && !s.toLowerCase().includes(w.toLowerCase())) s += `, at ${w}`;
+  s += '.';
+  if (x.meet || x.meetTime) s += ` Meet${x.meet ? ' at ' + x.meet : ''}${x.meetTime ? ' at ' + t12(x.meetTime) : ''}.`;
+  if (x.bring) s += ` Bring: ${x.bring}.`;
+  return s;
+}
+
+// Main entry point. ctx = { entries, now:{date,min}, start, end, tz, info:{orgName, orgPhone, emergency}, tripName }
+// Returns { head, cards:[events with .day], hotel, help, speak, intent }.
+export function answer(question, ctx) {
+  const s = norm(question);
+  const days = tripDays(ctx.entries, ctx.start, ctx.end);
+  const today = ctx.now.date; const org = ctx.info?.orgName || 'the organiser';
+  const day = parseDay(s, ctx);
+  const R = (intent, head, extra = {}) => { const r = { intent, head, cards: [], hotel: null, help: false, ...extra }; r.speak = [r.head, ...(r.say || [])].join(' '); return r; };
+  const on = (d, f) => eventsOn(ctx.entries, d).filter(f).map(x => ({ ...x, day: d }));
+  // If no day is named: today if it's still coming up today, otherwise the next day that has one.
+  const autoDay = f => {
+    const left = on(today, f).filter(x => (toMin(x.meetTime) ?? toMin(x.time) ?? 0) >= ctx.now.min);
+    if (left.length) return today;
+    for (let d = addDays(today, 1), i = 0; i < 60; d = addDays(d, 1), i++) { if (days.length && d > days[days.length - 1]) break; if (on(d, f).length) return d; }
+    return addDays(today, 1);
+  };
+  if (!s) return R('empty', 'Type or tap a question below.');
+  const has = k => RX[k].test(s);
+  const before = days.length && today < days[0], after = days.length && today > days[days.length - 1];
+  const titles = matchTitles(s, ctx.entries);
+  const nothing = d => `Nothing is planned yet for ${dayWords(d, today)}. Please ask ${org}.`;
+
+  if (has('ticket')) {
+    // Tickets this person can open (ctx.canFile decides: theirs, everyone's, or all for organisers).
+    const mineF = x => (x.e?.files || []).some(f => !ctx.canFile || ctx.canFile(f));
+    const isTravel = has('transport') || has('flight');
+    const f = x => mineF(x) && x.sub !== 'arr' && x.sub !== 'out' && (!isTravel || x.kind === 'transport' || x.kind === 'flight');
+    let ts = day ? on(day, f) : upcoming(ctx.entries, ctx.now, days, f, titles.length ? 30 : 4);
+    if (titles.length) { const t2 = ts.filter(x => titles.some(e => e.id === x.id)); ts = t2.length ? t2 : ts.slice(0, 4); }
+    if (!ts.length && !day) { const all = []; for (const d of days) all.push(...on(d, f)); ts = all.slice(-2); }
+    if (!ts.length) return R('ticket', `No tickets have been added for you ${day ? dayWords(day, today) : 'yet'}. Please ask ${org}.`);
+    const x = ts[0];
+    return R('ticket', `Your ticket for ${x.title} ${dayWords(x.day, today)}${x.time ? ' at ' + t12(x.time) : ''}. Tap “Show ticket” below. It opens without internet.`, { cards: ts.slice(0, 3) });
+  }
+  if (has('help')) {
+    const h = hotelOn(ctx.entries, day || today) || hotelOn(ctx.entries, addDays(today, -1));
+    return R('help', h ? `Don't worry. Your hotel is ${h.title}. Show it to a taxi driver, or copy the name and address into a taxi app.` : `Don't worry. The emergency numbers are below.`, { help: true, hotel: h });
+  }
+  if (has('timenow')) {
+    const pl = TZ_PLACE[ctx.tz]; return R('timenow', `It is ${t12(pad(Math.floor(ctx.now.min / 60)) + ':' + pad(ctx.now.min % 60))}${pl ? ' in ' + pl : ''} now, ${dLong(today)}.`);
+  }
+  if (has('home')) {
+    const fl = (ctx.entries || []).filter(e => e && !e.hidden && e.kind === 'flight' && isDate(e.date)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+    const last = fl[fl.length - 1];
+    if (!last) return R('home', `No flight home has been added yet. Please ask ${org}.`);
+    const x = { ...eventsOn([last], last.date)[0], day: last.date };
+    return R('home', `The flight home is ${dayWords(last.date, today)}: ${describe(x)}`, { cards: [x] });
+  }
+  if (has('wake')) {
+    const d = day || autoDay(x => x.kind === 'wake');
+    const w = on(d, x => x.kind === 'wake');
+    const first = on(d, x => x.kind !== 'wake' && x.kind !== 'note' && (x.time || x.meetTime));
+    if (w.length) return R('wake', `Wake up at ${t12(w[0].time)} ${dayWords(d, today)}.`, { cards: [w[0], ...first.slice(0, 2)], say: first[0] ? ['Then: ' + describe(first[0])] : [] });
+    if (first.length) return R('wake', `No wake-up time has been set for ${dayWords(d, today)}. The first plan is ${describe(first[0])}`, { cards: first.slice(0, 3) });
+    return R('wake', nothing(d));
+  }
+  if (has('meal')) {
+    const which = Object.keys(MEALS).find(k => MEALS[k][0].test(s));
+    const isIt = x => {
+      if (x.kind !== 'meal') return false; if (!which) return true;
+      const t = x.title.toLowerCase(); if (MEALS[which][0].test(t)) return true;
+      if (Object.values(MEALS).some(m => m[0].test(t))) return false;
+      const m = toMin(x.time); return m != null && m >= MEALS[which][1] && m < MEALS[which][2];
+    };
+    const d = day || autoDay(isIt);
+    const ms = on(d, isIt);
+    const nm = which || 'meal';
+    if (!ms.length) {
+      const any = on(d, x => x.kind === 'meal');
+      return R('meal', `No ${which ? which + ' time' : 'meals'} added ${day || any.length ? 'for ' + dayWords(d, today) : 'yet'}. Please ask ${org}.`, { cards: any.slice(0, 3) });
+    }
+    if (ms.length === 1 || which) return R('meal', `${cap(which ? nm : ms[0].title)} ${dayWords(d, today)}: ${describe(ms[0])}`, { cards: ms });
+    return R('meal', `Meals ${dayWords(d, today)}:`, { cards: ms, say: ms.map(describe) });
+  }
+  if (has('checkout') || has('checkin')) {
+    const out = has('checkout');
+    const hs = (ctx.entries || []).filter(e => e && !e.hidden && e.kind === 'hotel').sort((a, b) => a.date.localeCompare(b.date));
+    const ref = day || today;
+    const h = out ? (hs.find(x => x.until === ref) || (day ? null : hs.find(x => x.until && x.until >= ref)))
+      : (hs.find(x => x.date === ref) || (day ? null : hs.find(x => x.date >= ref)));
+    if (!h) return R('hotel', `No hotel ${out ? 'check-out' : 'check-in'} ${day ? dayWords(day, today) : 'coming up'}.`, { hotel: hotelOn(ctx.entries, ref) });
+    const d = out ? h.until : h.date, tm = out ? h.endTime : h.time;
+    return R('hotel', `${out ? 'Check out of' : 'Check in to'} ${h.title} ${dayWords(d, today)}${tm ? ` ${out ? 'by' : 'from'} ${t12(tm)}` : ''}.`, { hotel: h, cards: on(d, x => x.id === h.id) });
+  }
+  if (has('flight')) {
+    let fl = day ? on(day, x => x.kind === 'flight') : upcoming(ctx.entries, ctx.now, days, x => x.kind === 'flight', titles.length ? 20 : 2);
+    if (titles.length) { const f2 = fl.filter(x => titles.some(e => e.id === x.id)); if (f2.length) fl = f2; }
+    fl = fl.slice(0, 2);
+    if (!fl.length) return R('flight', day ? `No flight ${dayWords(day, today)}.` : `No more flights in the plan.`, { cards: day ? [] : upcoming(ctx.entries, ctx.now, days, x => x.kind === 'flight', 1) });
+    const x = fl[0];
+    let extra = []; if (x.e?.fromTerminal) extra.push(`Terminal ${x.e.fromTerminal}`); if (x.e?.seats) extra.push(`Seats ${x.e.seats}`);
+    return R('flight', `The flight is ${dayWords(x.day, today)}: ${describe(x)}${extra.length ? ' ' + extra.join('. ') + '.' : ''}`, { cards: fl });
+  }
+  if (has('transport')) {
+    const f = x => x.kind === 'transport' || (x.kind === 'flight' && x.sub !== 'arr');
+    let tr = day ? on(day, f) : upcoming(ctx.entries, ctx.now, days, f, titles.length ? 30 : 3);
+    if (titles.length) {
+      const t2 = tr.filter(x => titles.some(e => e.id === x.id));
+      if (t2.length) tr = t2;
+      else {
+        tr = tr.slice(0, 3);
+        // "How do we get to Disney?" → the trains/cars on Disney's day, before it starts, plus Disney itself.
+        const tgt = titles.filter(e => e.kind !== 'transport' && isDate(e.date)).sort((a, b) => a.date.localeCompare(b.date)).find(e => !day || e.date === day);
+        if (tgt) {
+          const te = on(tgt.date, x => x.id === tgt.id)[0];
+          const legs = on(tgt.date, f).filter(x => !te || !te.time || !x.time || x.time <= te.time);
+          if (te) return R('transport', legs.length ? `${cap(dayWords(tgt.date, today))}: ${describe(legs[0])} Then ${describe(te)}` : `No train or car is listed for ${te.title}. ${cap(dayWords(tgt.date, today))}: ${describe(te)}`, { cards: [...legs, te] });
+        }
+      }
+    }
+    if (!tr.length) {
+      const nx = upcoming(ctx.entries, { date: day ? addDays(day, 1) : today, min: 0 }, days, f, 1);
+      return R('transport', `No train, bus or car trip is planned ${day ? dayWords(day, today) : 'from now'}.${nx[0] ? ` The next one is ${dayWords(nx[0].day, today)}: ${describe(nx[0])}` : ''}`, { cards: nx });
+    }
+    const x = tr[0];
+    return R('transport', `${cap(dayWords(x.day, today))}: ${describe(x)}`, { cards: tr, say: tr.slice(1).map(describe) });
+  }
+  if (has('hotel')) {
+    let d = day || today;
+    // Late at night before a check-out the "hotel tonight" is still today's.
+    const h = hotelOn(ctx.entries, d);
+    if (!h) return R('hotel', `No hotel is listed for the night of ${dShort(d)}. Please ask ${org}.`);
+    const n = diffDays(today, d);
+    const when = n === 0 ? 'Tonight' : n === 1 ? 'Tomorrow night' : `On the night of ${dShort(d)}`;
+    return R('hotel', `${when} we stay at ${h.title}.${h.address ? ' Address: ' + h.address + '.' : ''}`, { hotel: h });
+  }
+  // From here on, a named place/activity wins over generic words like "leave" or "plan".
+  const titleAns = () => {
+    const xs = []; for (const e of titles) for (const d of days) for (const x of eventsOn([e], d)) xs.push({ ...x, day: d });
+    xs.sort((a, b) => (a.day + (a.time || '')).localeCompare(b.day + (b.time || '')));
+    const pick = day ? xs.filter(x => x.day === day) : (xs.filter(x => x.day > today || (x.day === today && (toMin(x.time) ?? 1440) >= ctx.now.min)).length ? xs.filter(x => x.day > today || (x.day === today && (toMin(x.time) ?? 1440) >= ctx.now.min)) : xs);
+    const ys = (pick.length ? pick : xs).slice(0, 3);
+    if (!ys.length) return null;
+    return R('title', `${cap(dayWords(ys[0].day, today))}: ${describe(ys[0])}`, { cards: ys });
+  };
+  if (has('meet')) {
+    if (titles.length) { const r = titleAns(); if (r) return r; }
+    const f = x => !!(x.meet || x.meetTime);
+    const ms = day ? on(day, f) : upcoming(ctx.entries, ctx.now, days, f, 2);
+    if (!ms.length) return R('meet', `No meeting point has been set ${day ? dayWords(day, today) : 'yet'}. Please ask ${org}.`);
+    const x = ms[0];
+    return R('meet', `Meet${x.meet ? ' at ' + x.meet : ''}${x.meetTime ? ' at ' + t12(x.meetTime) : ''} ${dayWords(x.day, today)}, for ${x.title}.`, { cards: ms });
+  }
+  if (has('bring')) {
+    const f = x => !!x.bring;
+    let bs = day ? on(day, f) : upcoming(ctx.entries, ctx.now, days, f, titles.length ? 30 : 3);
+    if (titles.length) { const b2 = bs.filter(x => titles.some(e => e.id === x.id)); bs = b2.length ? b2 : bs.slice(0, 3); }
+    if (!bs.length) return R('bring', `Nothing special to bring ${day ? dayWords(day, today) : 'for the next plans'}. Remember your passport and phone.`);
+    return R('bring', `For ${bs[0].title} ${dayWords(bs[0].day, today)}, bring: ${bs[0].bring}.`, { cards: bs });
+  }
+  const dayPlan = d => {
+    const xs = on(d, () => true); const h = hotelOn(ctx.entries, d);
+    if (!xs.length) return R('plan', nothing(d), { hotel: h });
+    return R('plan', `${cap(dayWords(d, today))} there ${xs.length === 1 ? 'is 1 plan' : 'are ' + xs.length + ' plans'}.`, { cards: xs, hotel: h, say: xs.map(describe) });
+  };
+  if (day && has('plan') && !has('next') && !has('leave')) return dayPlan(day);
+  if (titles.length) { const r = titleAns(); if (r) return r; }
+  if (has('leave')) {
+    const f = x => ['activity', 'transport', 'flight', 'meet'].includes(x.kind) && x.sub !== 'arr' && (x.time || x.meetTime);
+    const d = day || autoDay(f);
+    const xs = on(d, f).sort((a, b) => (toMin(a.meetTime) ?? toMin(a.time)) - (toMin(b.meetTime) ?? toMin(b.time)));
+    if (!xs.length) return R('leave', `No outing is planned ${dayWords(d, today)}.`, { cards: on(d, () => true).slice(0, 3) });
+    const x = xs[0]; const tm = x.meetTime || x.time;
+    return R('leave', `${cap(dayWords(d, today))} we leave at ${t12(tm)}${x.meet ? ', meeting at ' + x.meet : ''}, for ${x.title}.`, { cards: xs.slice(0, 3) });
+  }
+  if (has('next') && (!day || day === today)) {
+    if (after) return R('next', `The trip has ended. Welcome home!`);
+    if (before) {
+      const first = upcoming(ctx.entries, { date: days[0], min: 0 }, days, () => true, 2);
+      return R('next', `The trip starts ${dayWords(days[0], today)}.${first[0] ? ' First: ' + describe(first[0]) : ''}`, { cards: first });
+    }
+    const cur = happeningNow(ctx.entries, ctx.now).map(x => ({ ...x, day: today, now: true }));
+    const nx = upcoming(ctx.entries, ctx.now, days, x => !cur.some(c => c.key === x.key) && x.kind !== 'wake' && x.kind !== 'note', 3);
+    if (!nx.length && !cur.length) return R('next', `Nothing else is planned. Rest well!`, { hotel: hotelOn(ctx.entries, today) });
+    const lead = nx[0];
+    const head = (cur.length ? `Now: ${cur[0].title}${cur[0].endTime ? ' until ' + t12(cur[0].endTime) : ''}. ` : '')
+      + (lead ? `Next, ${dayWords(lead.day, today)}: ${describe(lead)}` : '');
+    const tonight = lead && lead.day !== today ? hotelOn(ctx.entries, today) : null;
+    return R('next', head.trim(), { cards: [...cur, ...nx], hotel: tonight });
+  }
+  if (has('plan') || has('next') || day) return dayPlan(day || today);
+  // Didn't understand: show what's next so the answer is still useful.
+  const nx = upcoming(ctx.entries, ctx.now, days, () => true, 2);
+  return R('unknown', `Sorry, I didn't understand. Try a button below, or ask like "What time is breakfast tomorrow?"`, { cards: nx, unknown: true });
+}
+
+// The quick-question buttons (big, for tapping instead of typing).
+export const QUICK = [
+  ['What’s next?', 'what is next'], ['Wake-up time tomorrow', 'what time must i wake up tomorrow'], ['Breakfast tomorrow', 'what time is breakfast tomorrow'],
+  ['Today’s plan', 'what is the plan today'], ['Tomorrow’s plan', 'what is the plan tomorrow'], ['Train / bus / car', 'when is the next train'],
+  ['Hotel tonight', 'which hotel tonight'], ['When do we leave tomorrow?', 'what time do we leave tomorrow'], ['Flight home', 'when is our flight home'],
+  ['Show my tickets', 'show my tickets'], ['I’m lost / need help', 'help i am lost']
+];
+
+// ---- calendar file (.ics) so people get phone reminders without any server ----
+export function icsFor(entries, days, tz, tripName) {
+  const esc = v => String(v || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Trip Wise//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:' + esc(tripName || 'Trip')];
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+  for (const d of days) for (const x of eventsOn(entries, d)) {
+    const tm = x.time; if (!isTime(tm)) continue;
+    const st = d.replace(/-/g, '') + 'T' + tm.replace(':', '') + '00';
+    let en = isTime(x.endTime) && x.endTime > tm ? d.replace(/-/g, '') + 'T' + x.endTime.replace(':', '') + '00' : null;
+    if (!en) { const m = toMin(tm) + 30; en = m < 1440 ? d.replace(/-/g, '') + 'T' + pad(Math.floor(m / 60)) + pad(m % 60) + '00' : d.replace(/-/g, '') + 'T235900'; }
+    const alarm = x.kind === 'wake' ? 0 : 30;
+    const desc = [x.meet || x.meetTime ? `Meet${x.meet ? ' at ' + x.meet : ''}${x.meetTime ? ' at ' + t12(x.meetTime) : ''}` : '', x.bring ? 'Bring: ' + x.bring : '', x.notes].filter(Boolean).join('\n');
+    L.push('BEGIN:VEVENT', 'UID:' + esc(x.key) + '-' + d + '@tripwise', 'DTSTAMP:' + stamp, `DTSTART;TZID=${tz}:${st}`, `DTEND;TZID=${tz}:${en}`, 'SUMMARY:' + esc(x.title));
+    if (where(x)) L.push('LOCATION:' + esc(where(x))); if (desc) L.push('DESCRIPTION:' + esc(desc));
+    L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + esc(x.title), `TRIGGER:-PT${alarm}M`, 'END:VALARM', 'END:VEVENT');
+  }
+  L.push('END:VCALENDAR');
+  return L.join('\r\n');
+}
+
+
+// ===================== planning chat (organisers) =====================
+// Understands plain instructions such as "move breakfast tomorrow to 9am, as the travel time to the train takes one hour",
+// "push dinner back 30 minutes", "cancel lunch on 24 Dec", "add lunch at 1pm tomorrow at Ichiran", "meet at 8:30 for DisneySea".
+// It never changes anything itself: it returns a proposal (before → after, clashes, checks) for the organiser to confirm.
+const NUMW = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, 'forty-five': 45, fortyfive: 45, ninety: 90 };
+const MONRX = '(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*';
+const hm = m => pad(Math.floor(((m % 1440) + 1440) % 1440 / 60)) + ':' + pad(((m % 60) + 60) % 60);
+// Minutes in a phrase like "one hour", "30 mins", "1.5 hours", "half an hour", "an hour and a half".
+export function parseDur(s) {
+  if (/\bhalf an? hour\b/.test(s)) return 30;
+  if (/\b(an?|one) hour and a half\b|\b(one and a half|1\.5) ?(hours?|hrs?|h)\b/.test(s)) return 90;
+  const m = s.match(/\b(\d+(?:\.\d+)?|an?|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty|forty-five|ninety)\s*(hours?|hrs?|h|minutes?|mins?|m)\b/);
+  if (!m) return null; const n = /^\d/.test(m[1]) ? parseFloat(m[1]) : NUMW[m[1]]; if (!n) return null;
+  return Math.round(/^h/.test(m[2]) ? n * 60 : n);
+}
+// A clock time in the text ("9am", "9:30pm", "21:00", "noon", or "to 9"), as HH:MM. `near` picks am/pm for bare hours.
+export function parseClock(s, near) {
+  s = s.replace(new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?(?: of)? ${MONRX}\\b|\\b${MONRX} \\d{1,2}(?:st|nd|rd|th)?\\b|\\b\\d{1,2}/\\d{1,2}\\b|\\bday \\d{1,2}\\b`, 'g'), ' ');
+  let m;
+  if ((m = s.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)(?![a-z])/))) {
+    let h = +m[1] % 12; if (/^p/.test(m[3])) h += 12; const mi = +(m[2] || 0); if (h > 23 || mi > 59) return null; return pad(h) + ':' + pad(mi);
+  }
+  if (/\b(noon|midday)\b/.test(s)) return '12:00';
+  if (/\bmidnight\b/.test(s)) return '00:00';
+  const amb = (h, mi) => {
+    if (h > 12 || h === 0) return pad(h % 24) + ':' + pad(mi);
+    const a = (h % 12) * 60 + mi, p = a + 720; const n = toMin(near);
+    if (n != null) return hm(Math.abs(a - n) <= Math.abs(p - n) ? a : p);
+    return hm(h >= 7 && h <= 11 ? a : h === 12 ? 720 + mi : p);
+  };
+  if ((m = s.match(/\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/))) return amb(+m[1], +m[2]);
+  if ((m = s.match(/\b(?:to|at|for|by|from)\s+(\d{1,2})\b(?!\s*(?:min|mins|minutes?|hours?|hrs?|h\b|people|pax|st\b|nd\b|rd\b|th\b|\/|[.:]\d))/))) { const h = +m[1]; if (h <= 24) return amb(h % 24, 0); }
+  return null;
+}
+// "+30" for "30 minutes later / push back 30 mins / delay by half an hour", "-60" for "an hour earlier / bring forward 1h".
+export function parseShift(s) {
+  const d = parseDur(s); if (d == null) return null;
+  if (/\b(earlier|forward|sooner|before|advance|bring (it )?forward|move up)\b/.test(s)) return -d;
+  if (/\b(later|back|delay|delayed|postpone|push(ed)?|after)\b/.test(s)) return d;
+  return null;
+}
+const DUR = { meal: 60, activity: 60, free: 60, meet: 15, transport: 0, flight: 0, wake: 0, note: 0, hotel: 0 };
+const CMD_STOP = new Set(('move moved change changed shift reschedule set make push pushed back forward delay delayed postpone earlier later sooner cancel cancelled delete remove skip drop scrap add new create schedule put '
+  + 'min mins minute minutes hour hours hr hrs until till end ends finish instead please pls can could you also the to for from by on at in into of and a an it its time timing ok okay '
+  + 'meet meeting gather assemble everyone group lobby').split(' '));
+const KIND_HINT = [
+  [/\b(breakfast|brekkie)\b/, x => x.kind === 'meal' && (/breakfast/i.test(x.title) || (toMin(x.time) ?? 0) < 660)],
+  [/\b(lunch|brunch)\b/, x => x.kind === 'meal' && (/lunch|brunch/i.test(x.title) || ((toMin(x.time) ?? 0) >= 660 && (toMin(x.time) ?? 0) < 900))],
+  [/\b(dinner|supper)\b/, x => x.kind === 'meal' && (/dinner|supper/i.test(x.title) || (toMin(x.time) ?? 0) >= 960)],
+  [/\b(wake|wakeup|wake-up|alarm)\b/, x => x.kind === 'wake'],
+  [/\b(train|bus|coach|taxi|car|transport|shinkansen|subway|metro|ferry|shuttle|transfer)\b/, x => x.kind === 'transport'],
+  [/\b(flight|plane)\b/, x => x.kind === 'flight' && x.sub !== 'arr'],
+  [/\bcheck[\s-]?out\b/, x => x.kind === 'hotel' && x.sub === 'out'],
+  [/\bcheck[\s-]?in\b/, x => x.kind === 'hotel' && x.sub === 'in'],
+  [/\b(notice|reminder)\b/, x => x.kind === 'note'],
+  [/\bfree time\b/, x => x.kind === 'free']
+];
+function cmdWords(s) { return s.split(/[^a-z0-9']+/).filter(w => w.length >= 3 && !STOP.has(w) && !CMD_STOP.has(w) && !/^\d/.test(w) && !/^(am|pm)$/.test(w)); }
+function scoreEv(x, ws, hints) {
+  const hay = [x.title, x.place, x.from, x.to].join(' ').toLowerCase().split(/[^a-z0-9']+/).filter(Boolean);
+  let sc = 0; for (const w of ws) if (hay.some(h => h === w || (w.length >= 4 && (h.startsWith(w) || (w.startsWith(h) && h.length >= 4))))) sc += 2;
+  for (const [rx, f] of hints) if (f(x)) sc += 3;
+  return sc;
+}
+// Finds which plan item the instruction is about. Returns the best matches (one day; several only if it's a tie).
+function findTarget(s, ctx, day, days, extra = {}) {
+  const ws = cmdWords(s); const hints = KIND_HINT.filter(([rx]) => rx.test(s));
+  if (!ws.length && !hints.length && !extra.oldT) return [];
+  const scan = day ? [day] : days.filter(d => d >= ctx.now.date);
+  const all = [];
+  for (const d of scan) {
+    let xs = eventsOn(ctx.entries, d).map(x => ({ ...x, day: d }));
+    if (!day && d === ctx.now.date) xs = xs.filter(x => (toMin(x.time) ?? 1440) >= ctx.now.min);
+    for (const x of xs) {
+      let sc = scoreEv(x, ws, hints); if (sc <= 0 && !extra.oldT) continue;
+      if (extra.oldT && (x.time === extra.oldT || x.meetTime === extra.oldT)) sc += 4;
+      if (extra.st) { if (sameish(x.from, extra.st.a)) sc += 3; if (sameish(x.to, extra.st.b)) sc += 3; }
+      if (extra.place && sameish(x.place, extra.place)) sc += 2;
+      if (sc > 0 && (scoreEv(x, ws, hints) > 0 || sc >= 4 && ws.length + hints.length === 0)) all.push({ x, sc });
+    }
+  }
+  if (!all.length) return [];
+  // Best match overall; if it happens on several days, the soonest one.
+  const best = Math.max(...all.map(o => o.sc)); const top = all.filter(o => o.sc === best);
+  const d0 = top[0].x.day; return top.filter(o => o.x.day === d0).map(o => o.x);
+}
+function reasonSplit(text) {
+  const m = /\b(as|because|since|cos|coz|cause|so that|due to)\b/i.exec(text);
+  if (!m || m.index < 4) return { main: text, reason: '' };
+  let r = text.slice(m.index + m[0].length).trim().replace(/^[,:\s]+/, '').replace(/[.\s]+$/, '');
+  return { main: text.slice(0, m.index), reason: r ? r[0].toUpperCase() + r.slice(1) + '.' : '' };
+}
+function rangeOf(x) {
+  const a = toMin(x.time); if (a == null) return null;
+  const b = toMin(x.endTime); return { a, b: b != null && b > a ? b : a + (DUR[x.kind] ?? 0), assumed: !(b != null && b > a) && (DUR[x.kind] ?? 0) > 0 };
+}
+const label = x => `${x.title}${x.time ? ' (' + t12(x.time) + ')' : ''}`;
+// Checks a new time against everything else that day; returns lines starting with ✓ or ⚠.
+function checkDay(ctx, day, id, kind, start, end, reason, field, title) {
+  const out = []; const others = eventsOn(ctx.entries, day).filter(x => x.id !== id && x.kind !== 'note');
+  if (field === 'meetTime') return out;
+  const s = toMin(start); if (s == null) return out;
+  const dur = end ? toMin(end) - s : DUR[kind] ?? 0; const e = s + Math.max(dur, 0);
+  const assumed = !end && (DUR[kind] ?? 0) > 0;
+  const clashes = [];
+  for (const o of others) {
+    if (o.kind === 'wake') { if (kind !== 'wake' && toMin(o.time) > s) out.push(`⚠ Wake-up is at ${t12(o.time)}, after this starts at ${t12(start)}.`); continue; }
+    if (o.kind === 'hotel') { const h = toMin(o.time); if (o.sub === 'out' && h != null && h > s && h < e) out.push(`⚠ Hotel check-out is at ${t12(o.time)}, before this ends (${t12(hm(e))}).`); continue; }
+    const r = rangeOf(o); if (!r) continue;
+    const hit = e > s ? (s < Math.max(r.b, r.a + 1) && r.a < e) : (s >= r.a && s < Math.max(r.b, r.a + 1));
+    if (hit) clashes.push(o);
+    const mt = toMin(o.meetTime); if (mt != null && mt >= s && mt < e && !hit) out.push(`⚠ The meet-up for ${o.title} (${t12(o.meetTime)}) is during this.`);
+  }
+  for (const c of clashes) out.push(`⚠ Clashes with ${label(c)}${c.endTime ? ' until ' + t12(c.endTime) : ''}.`);
+  // Travel time in the reason, e.g. "the travel time to the train takes one hour".
+  const travel = reason ? parseDur(reason.toLowerCase()) : null;
+  if (travel != null) {
+    const rs = norm(reason);
+    const hints = KIND_HINT.filter(([rx]) => rx.test(rs)); const ws = cmdWords(rs);
+    const later = others.filter(o => o.kind !== 'wake' && (toMin(o.meetTime) ?? toMin(o.time) ?? -1) >= s).map(o => ({ o, sc: scoreEv(o, ws, hints) })).filter(z => z.sc > 0).sort((a, b) => b.sc - a.sc || (toMin(a.o.time) - toMin(b.o.time)));
+    const t = later[0]?.o;
+    if (t) {
+      const need = toMin(t.meetTime) ?? toMin(t.time); const ready = e + travel; const slack = need - ready;
+      const what = t.meetTime ? `the ${t.title} meet-up at ${t12(t.meetTime)}` : `${t.title} at ${t12(t.time)}`;
+      out.push(slack >= 0
+        ? `✓ ${title || 'This'} ends ${t12(hm(e))}${assumed ? ' (assuming ' + dur + ' min)' : ''}. Plus ${travel} min travel = ${t12(hm(ready))}, in time for ${what}${slack ? ` with ${slack} min to spare` : ''}.`
+        : `⚠ ${title || 'This'} ends ${t12(hm(e))}${assumed ? ' (assuming ' + dur + ' min)' : ''}. Plus ${travel} min travel = ${t12(hm(ready))}, which is ${-slack} min late for ${what}.`);
+    }
+  }
+  if (!clashes.length && !out.some(l => l.startsWith('⚠'))) out.unshift(`✓ No clash with anything else on ${dShort(day)}.`);
+  return out;
+}
+// "from 10am to 9am", "from 3pm to 2.54 pm", "10:00 → 9:00": the old time (to find the item) and the new time.
+const TOK = '(\\d{1,2}(?:[:.]\\d{2})?\\s*(?:am|pm|a\\.m\\.?|p\\.m\\.?)?|noon|midday|midnight)';
+function fromTo(s) {
+  const m = s.match(new RegExp(`\\bfrom\\s+${TOK}\\s+(?:to|till|until|->|→)\\s+${TOK}(?![a-z0-9])`)) || s.match(new RegExp(`\\b${TOK}\\s*(?:->|→)\\s*${TOK}(?![a-z0-9])`));
+  if (!m) return null;
+  const a = parseClock('at ' + m[1]); const b = a && parseClock('at ' + m[2], a);
+  return a && b ? { fromT: a, toT: b, rest: s.replace(m[0], ' ') } : null;
+}
+// "from Shanghai to Shenyang" (stations/places, not times).
+function stations(s) {
+  const m = s.match(/\bfrom\s+(?!\d)([a-zÀ-￿][a-zÀ-￿ .'-]*?)\s+to\s+(?!\d)([a-zÀ-￿][a-zÀ-￿ .'-]*?)(?=\s+(?:on|at|tomorrow|today|tonight|from|to|by|for|instead|please|tmr|tmrw)\b|[,.]|$)/);
+  return m ? { a: m[1].trim(), b: m[2].trim(), raw: m[0] } : null;
+}
+// "at Hotel buffet", "in Shibuya", "location to Ichiran" (not a time, not "in the morning").
+function placeIn(raw) {
+  const m = raw.match(/\b(?:at|in|location(?:\s+(?:is|to))?|venue(?:\s+(?:is|to))?|place(?:\s+(?:is|to))?)\s+(?!\d|noon\b|midday\b|midnight\b|the (?:morning|afternoon|evening|night)\b|(?:morning|afternoon|evening|night)\b)([A-Za-zÀ-￿][^,]*?)(?=\s+(?:on|tomorrow|today|tonight|tmr|tmrw|at\s+\d|from|for|by|until|till|to|instead|please|as|because|since)\b|\s+\d|[,.]|$)/i);
+  if (!m || /^(the )?(same|usual)\b/i.test(m[1])) return null;
+  const p = m[1].trim().replace(/^the\s+/i, ''); if (!p) return null;
+  return { place: (p[0].toUpperCase() + p.slice(1)).slice(0, 160), raw: m[0] };
+}
+const sameish = (a, b) => !!a && !!b && (a.toLowerCase().includes(b.toLowerCase()) || b.toLowerCase().includes(a.toLowerCase()));
+function itemName(x) {
+  const e = x.e || x;
+  if (e.kind === 'hotel') return `${x.sub === 'out' ? 'check-out' : 'check-in'} at ${e.title}`;
+  if (e.kind === 'transport' || e.kind === 'flight') return `${e.title}${e.from || e.to ? ` (${e.from || '?'} → ${e.to || '?'})` : ''}`;
+  return `${e.title}${e.place && !e.title.toLowerCase().includes(e.place.toLowerCase()) ? ' at ' + e.place : ''}`;
+}
+// The main entry point for the planning chat. Always ends in a question the organiser confirms.
+export function planCommand(text, ctx, forcedId) {
+  const orig = String(text || '').trim(); if (!orig) return { ok: false, msg: 'Tell me what to change.' };
+  const { main: mainRaw0, reason } = reasonSplit(orig);
+  let s = norm(mainRaw0); const days = tripDays(ctx.entries, ctx.start, ctx.end);
+  const day = parseDay(s, ctx);
+  const isDel = /\b(cancel|delete|remove|skip|drop|scrap)\b/.test(s);
+  const isAdd = /^(add|new|plus|create|schedule|put|include)\b/.test(s) || /\badd\b/.test(s);
+  const meetish = /\b(meet|meeting|gather|assemble)\b/.test(s);
+  const ft = fromTo(s); if (ft) s = ft.rest;
+  const st = stations(s);
+  const mainRaw = ft ? mainRaw0.replace(new RegExp(`\\bfrom\\s+${TOK}\\s+(?:to|till|until|->|→)\\s+${TOK}`, 'i'), ' ') : mainRaw0;
+  const pl = placeIn(st ? mainRaw.replace(new RegExp(st.raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), ' ') : mainRaw);
+  const extra = { oldT: ft?.fromT, st, place: pl?.place };
+  const targets = forcedId ? (() => { const xs = []; const dd = day ? [day] : days.filter(d => d >= ctx.now.date); for (const d of dd) { const x = eventsOn(ctx.entries, d).find(y => y.id === forcedId); if (x) { xs.push({ ...x, day: d }); break; } } return xs; })() : (isAdd ? [] : findTarget(s, ctx, day, days, extra));
+  if (targets.length > 1) return { ok: false, msg: `I found more than one${day ? ' on ' + dShort(day) : ''}. Which one do you mean?`, choose: targets.slice(0, 6).map(x => ({ id: x.id, label: `${t12(x.time) || 'Any time'} · ${itemName(x)}${day ? '' : ' · ' + dShort(x.day)}` })) };
+  const x = targets[0];
+
+  // ---- add something new (or offer to, when it isn't in the plan) ----
+  if (!x || isAdd) {
+    if (isDel) return { ok: false, msg: `I couldn't find that ${day ? 'on ' + dShort(day) : 'in the coming plan'}. Use the name as it shows in the plan, e.g. “cancel Dinner on 24 Dec”.` };
+    const t = ft?.toT || parseClock(s);
+    if (!t) return { ok: false, msg: !isAdd ? `I couldn't find that in the plan. Try the name as it shows in the plan (e.g. “Breakfast”, or the train number), or include a time to add something new, e.g. “add lunch at 1pm tomorrow at Ichiran”.` : 'What time? e.g. “add lunch at 1pm tomorrow”.' };
+    let kind = 'activity', title = '';
+    const mealM = s.match(/\b(breakfast|lunch|dinner|supper|brunch)\b/);
+    if (mealM) { kind = 'meal'; title = cap(mealM[1]); }
+    else if (/\b(wake|wakeup|wake-up|alarm)\b/.test(s)) { kind = 'wake'; title = 'Wake up'; }
+    else if (/\b(meet|meeting|gather|assemble)\b/.test(s)) { kind = 'meet'; }
+    else if (/\b(train|bus|coach|taxi|car|transport|shinkansen|subway|metro|ferry|shuttle)\b/.test(s)) kind = 'transport';
+    else if (/\b(free time|rest|nap)\b/.test(s)) kind = 'free';
+    else if (/\b(notice|reminder|remind)\b/.test(s)) kind = 'note';
+    const place = kind === 'transport' ? '' : pl?.place || '';
+    if (!title) {
+      let rest = mainRaw.replace(/^\s*(please\s+)?(add|new|plus|create|schedule|put|include|change|move)\b/i, '').replace(pl ? pl.raw : '', ' ').replace(st ? new RegExp(st.raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : /$^/, ' ')
+        .replace(/\b(tomorrow|today|tonight|tmr|tmrw|on\s+\w+(\s+\w+)?|at\s+\d[\d:.]*\s*(am|pm)?|to\s+\d[\d:.]*\s*(am|pm)?|\d{1,2}([:.]\d{2})?\s*(am|pm)|noon|midday)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+      title = cap(rest).slice(0, 120) || KINDS[kind].l;
+    }
+    const d = day || (toMin(t) > ctx.now.min ? ctx.now.date : addDays(ctx.now.date, 1));
+    const entry = { kind, title, date: d, time: t, ...(place ? { place } : {}), ...(kind === 'transport' && st ? { from: cap(st.a), to: cap(st.b) } : {}) };
+    const lead = isAdd ? '' : `I couldn't find ${title.toLowerCase()} ${day ? 'on ' + dShort(d) : 'in the plan'}. `;
+    return { ok: true, action: 'add', day: d, entry, reason, head: `${lead}Do you want me to add ${title}${entry.from ? ` (${entry.from} → ${entry.to})` : ''} on ${dLong(d)} at ${t12(t)}${place ? ', at ' + place : ''}?`,
+      before: '—', after: `${t12(t)} · ${title}${place ? ' · ' + place : ''}${entry.from ? ' · ' + entry.from + ' → ' + entry.to : ''}`, checks: checkDay(ctx, d, null, kind, t, null, reason, 'time', title) };
+  }
+
+  const e = x.e; const series = !!(KINDS[e.kind]?.repeat && isDate(e.until) && e.until > e.date);
+  const nm = itemName(x);
+  // ---- cancel ----
+  if (isDel) {
+    if (e.files?.length) return { ok: false, msg: `${e.title} has tickets attached. To delete it, open it in the plan and tap Change → Delete.` };
+    if (e.src === 'sw') return { ok: false, msg: `${e.title} is a booking copied from Splitwiser. Delete it there, or open it here and tick “Hide this from the plan”.` };
+    if (e.kind === 'hotel' || e.kind === 'flight') return { ok: false, msg: `To remove a ${KINDS[e.kind].l.toLowerCase()}, open it in the plan and tap Change → Delete.` };
+    return { ok: true, action: 'delete', id: e.id, day: x.day, series, range: series ? `${dShort(e.date)} – ${dShort(e.until)}` : '', reason,
+      head: `Do you want me to cancel ${nm}${x.time ? ' (' + t12(x.time) + ')' : ''} on ${dLong(x.day)}?`, before: `${x.time ? t12(x.time) + ' · ' : ''}${x.title}`, after: 'Cancelled', checks: [] };
+  }
+  // ---- change time and/or place ----
+  let field = 'time';
+  if (meetish && e.kind !== 'meet') field = 'meetTime';
+  else if (e.kind === 'hotel') field = x.sub === 'out' ? 'endTime' : 'time';
+  const base = field === 'meetTime' ? e.meetTime || '' : (field === 'endTime' ? e.endTime : e.time) || '';
+  const sh = parseShift(s);
+  let to = ft?.toT || parseClock(s, base || x.time);
+  if (!ft && sh != null && base && !/\b(to|at)\s+\d/.test(s) && !/\d\s*(am|pm)\b/.test(s)) to = hm(toMin(base) + sh);
+  // New place: if a place is named and it isn't the one already there (meeting point for meet-ups changes `meet`).
+  const placeKey = field === 'meetTime' ? 'meet' : e.kind === 'transport' || e.kind === 'flight' || e.kind === 'hotel' ? null : 'place';
+  const newPlace = placeKey && pl?.place && !sameish(e[placeKey], pl.place) ? pl.place : '';
+  // Stations named for a train with none set yet get saved too.
+  const newSt = e.kind === 'transport' && st && !e.from && !e.to ? { from: cap(st.a), to: cap(st.b) } : null;
+  if (!to && !newPlace && !newSt) return { ok: false, msg: sh != null && !base ? `${e.title} has no time yet. Say the new time, e.g. “… to 9am”.` : `What would you like to change for ${nm}? e.g. “change ${e.title.toLowerCase()} from ${base ? t12(base).replace(':00', '') : '10am'} to 9am”, or a new place “… at the hotel café”.` };
+  let endTo = null;
+  if (to) {
+    const um = s.match(/\b(?:until|till|ends? at|finish(?:es)? at)\s+(.+)$/); if (um && field === 'time' && !ft) { endTo = parseClock('at ' + um[1], e.endTime || to); if (endTo) to = parseClock(s.slice(0, um.index), base || x.time) || to; }
+    if (!endTo && field === 'time' && e.endTime && e.time) endTo = hm(toMin(e.endTime) + (toMin(to) - toMin(e.time)));
+  }
+  const timeChange = !!to && to !== base;
+  if (!timeChange && !newPlace && !newSt) return { ok: false, msg: `${cap(nm)} on ${dShort(x.day)} is already at ${t12(to || base)}${pl?.place ? ', at ' + pl.place : ''}. Nothing to change.` };
+  const upd = {};
+  if (timeChange) { upd[field] = to; if (field === 'time' && endTo && endTo !== e.endTime) upd.endTime = endTo; }
+  if (newPlace) upd[placeKey] = newPlace;
+  if (newSt) Object.assign(upd, newSt);
+  // Head: a plain question naming exactly what will change.
+  const when = `on ${dLong(x.day)}`;
+  const pWord = field === 'meetTime' ? 'meeting point' : 'place';
+  const tPart = timeChange ? (base ? `from ${t12(base)} to ${t12(to)}` : `to ${t12(to)}`) : '';
+  const pPart = newPlace ? (e[placeKey] ? `from ${e[placeKey]} to ${newPlace}` : `to ${newPlace}`) : '';
+  let head;
+  if (field === 'meetTime') {
+    head = timeChange
+      ? `Do you want me to ${base ? 'change' : 'set'} the meeting time for ${nm} ${when} ${tPart}${newPlace ? (e.meet ? `, and the meeting point ${pPart}` : `, meeting at ${newPlace}`) : ''}?`
+      : `Do you want me to change the meeting point for ${nm} ${when} ${pPart}?`;
+  } else if (timeChange) head = `Do you want me to change ${nm} ${when} ${tPart}${newPlace ? `, and the ${pWord} ${pPart}` : ''}${newSt ? `, and set the route to ${newSt.from} → ${newSt.to}` : ''}?`;
+  else if (newPlace) head = `Do you want me to change the ${pWord} for ${nm} ${when} ${pPart}${newSt ? `, and set the route to ${newSt.from} → ${newSt.to}` : ''}?`;
+  else head = `Do you want me to set the route for ${nm} ${when} to ${newSt.from} → ${newSt.to}?`;
+  const line = (t, en, plc, fr, tt) => `${t ? t12(t) : '—'}${en ? ' – ' + t12(en) : ''}${plc ? ' · ' + plc : ''}${newSt && (fr || tt) ? ' · ' + (fr || '?') + ' → ' + (tt || '?') : ''}`;
+  const curPlace = placeKey ? e[placeKey] : '';
+  const showT = field === 'time' ? null : base;
+  const before = field === 'meetTime' ? `Meet ${base ? t12(base) : '—'}${e.meet ? ' at ' + e.meet : ''}` : line(base, field === 'time' ? e.endTime : '', curPlace, e.from, e.to);
+  const after = field === 'meetTime' ? `Meet ${t12(to || base) || '—'}${(upd.meet || e.meet) ? ' at ' + (upd.meet || e.meet) : ''}` : line(to || base, field === 'time' ? (upd.endTime || e.endTime) : '', upd[placeKey] || curPlace, upd.from || e.from, upd.to || e.to);
+  const checks = timeChange ? checkDay(ctx, x.day, e.id, e.kind, to, field === 'time' ? (upd.endTime || e.endTime || null) : null, reason, field, e.title) : [];
+  if (ft && ft.fromT !== base) checks.unshift(`ℹ The plan had it at ${base ? t12(base) : 'no set time'}, not ${t12(ft.fromT)}.`);
+  if (field === 'meetTime' && timeChange && x.time && toMin(to) > toMin(x.time)) checks.push(`⚠ The meeting time is after ${e.title} starts (${t12(x.time)}).`);
+  const own = e.src === 'sw' ? Object.keys(upd).filter(k => ['time', 'endTime', 'from', 'to', 'place'].includes(k)) : [];
+  if (own.length) checks.push(`ℹ This booking came from Splitwiser${timeChange && field !== 'meetTime' && base ? `, which says ${t12(base)}` : ''}. Trip Wise will show your change to everyone and keep it, even if Splitwiser is edited later.`);
+  return { ok: true, action: 'move', id: e.id, day: x.day, field, upd, own, series, range: series ? `${dShort(e.date)} – ${dShort(e.until)}` : '', reason, head, before, after, checks };
+}
+export const PLAN_EXAMPLES = ['Change breakfast tomorrow from 10am to 9am', 'Push dinner tonight back 30 minutes', 'Meet at 8:30am for DisneySea', 'Cancel lunch on 24 Dec', 'Add lunch at 1pm tomorrow at Ichiran', 'Change train from 3pm to 2.54pm from Shanghai to Shenyang'];
+
+
+// ===================== countries, maps and emergency numbers =====================
+const KW = {
+  KR: /\b(korea|seoul|jeju|seogwipo|busan|incheon|gimpo|gangnam|myeongdong|hongdae|insadong|andeok|aewol|hallasan|gyeongju|daegu|jeonju|sokcho)\b|[가-힯]/i,
+  JP: /\b(japan|tokyo|chiba|osaka|kyoto|narita|haneda|ikebukuro|akasaka|shibuya|shinjuku|ginza|asakusa|ueno|karuizawa|makuhari|maihama|disneysea|hokkaido|sapporo|fukuoka|okinawa|nagoya|yokohama|nara|hakone|kobe|hiroshima|kanazawa|nikko|kamakura)\b|[぀-ヿ]/i,
+  CN: /\b(china|shanghai|beijing|shenyang|hangzhou|guangzhou|shenzhen|chengdu|chongqing|xi'?an|harbin|nanjing|suzhou|wuhan|kunming|guilin|hongqiao|pudong|dalian|qingdao|xiamen|zhangjiajie|changsha|tianjin|lhasa|sanya|hainan)\b|上海|北京|沈阳|杭州|广州|深圳|成都|重庆|西安|哈尔滨|南京|苏州|虹桥|浦东/i
+};
+const TZ_C = { 'Asia/Tokyo': 'JP', 'Asia/Seoul': 'KR', 'Asia/Shanghai': 'CN', 'Asia/Chongqing': 'CN', 'Asia/Harbin': 'CN', 'Asia/Urumqi': 'CN' };
+// Which country a place is in, from its name/address, the trip's countries and the trip's time zone.
+export function countryOf(text, tripCountries = [], tz = '') {
+  const t = String(text || '');
+  for (const c of ['KR', 'JP', 'CN']) if (KW[c].test(t)) return c;
+  const tc = (tripCountries || []).filter(c => c !== 'SG');
+  if (/[一-鿿]/.test(t)) { if (tc.includes('CN') && !tc.includes('JP')) return 'CN'; if (tc.includes('JP') && !tc.includes('CN')) return 'JP'; }
+  if (tc.length === 1) return tc[0];
+  return TZ_C[tz] || tc[0] || '';
+}
+export function tripCountries(entries, saved, tz) {
+  const set = new Set((saved || []).filter(c => c !== 'SG'));
+  for (const e of entries || []) { if (!e || e.hidden) continue; const t = [e.title, e.place, e.address, e.localAddress, e.city, e.from, e.to].join(' '); for (const c of ['KR', 'JP', 'CN']) if (KW[c].test(t)) set.add(c); }
+  if (!set.size && TZ_C[tz]) set.add(TZ_C[tz]);
+  return [...set];
+}
+// Map apps that work best in each country: Amap in mainland China, Naver/Kakao in Korea, Google elsewhere.
+export function mapLinks(query, country) {
+  const q = encodeURIComponent(String(query || '').trim().slice(0, 200));
+  const g = { name: 'Google Maps', url: `https://www.google.com/maps/search/?api=1&query=${q}` };
+  const amap = { name: 'Amap (高德)', url: `https://uri.amap.com/search?keyword=${q}&callnative=1` };
+  const naver = { name: 'Naver Map', url: `https://map.naver.com/p/search/${q}` };
+  const kakao = { name: 'Kakao Map', url: `https://map.kakao.com/link/search/${q}` };
+  if (country === 'CN') return [amap, g];
+  if (country === 'KR') return [naver, kakao, g];
+  return [g];
+}
+// What to search for in a map app for one plan item (local-language address first, as taxi drivers and local maps prefer it).
+export function placeQueries(e) {
+  if (!e) return [];
+  if (e.kind === 'hotel') return [{ label: e.title, q: e.localAddress || [e.title, e.address || e.city].filter(Boolean).join(' '), copy: e.title, addr: e.localAddress || e.address || '' }];
+  if (e.kind === 'transport' || e.kind === 'flight') return [e.from && { label: 'From: ' + e.from, q: e.from, copy: e.from }, e.to && { label: 'To: ' + e.to, q: e.to, copy: e.to }].filter(Boolean);
+  const p = e.localAddress || [e.place, e.address].filter(Boolean).join(' ');
+  return p ? [{ label: e.place || e.address, q: p, copy: e.place || e.address, addr: e.address || '' }] : [];
+}
+// Emergency numbers (checked Dec 2026 against official sources: Chinese government sites, JNTO, Korea Tourism Organization).
+export const EMERGENCY = {
+  CN: { name: 'China', list: [['Police', '110'], ['Ambulance', '120'], ['Fire', '119'], ['Traffic accidents', '122']] },
+  JP: { name: 'Japan', list: [['Police', '110'], ['Fire & ambulance', '119'], ['Japan Visitor Hotline (24 h, English/Chinese/Korean)', '050-3816-2787']] },
+  KR: { name: 'Korea', list: [['Police', '112'], ['Fire & ambulance', '119'], ['Korea Travel Hotline (interpreting)', '1330']] }
+};
+
+// What to look up on the map for one plan item: the main place, and the starting station/airport for trips.
+const isGeneric = p => /\b(lobby|reception|room|front desk|floor|\d+\s*f\b|hotel restaurant|hotel cafe|hotel café|breakfast room|our hotel|the hotel|hotel)\b/i.test(p) && p.split(/\s+/).length <= 4;
+function stationQ(v, kind) {
+  if (!v) return null; const t = String(v).trim();
+  if (kind === 'flight') { const code = (t.match(/\(([A-Z]{3})\)/) || [])[1]; const name = t.replace(/\([A-Z]{3}\)/, '').trim(); return /airport|机场|空港|공항/i.test(name) ? name : `${name || code} airport`; }
+  return /station|airport|port|terminal|pier|站|駅|역/i.test(t) ? t : `${t} station`;
+}
+export function geoQueries(e) {
+  if (!e) return {};
+  if (e.kind === 'hotel') { const q = e.localAddress || e.address || [e.title, e.city].filter(Boolean).join(' '); return { main: q || null }; }
+  if (e.kind === 'transport' || e.kind === 'flight') return { from: stationQ(e.from, e.kind), main: stationQ(e.to, e.kind) };
+  const addr = e.localAddress || e.address; if (addr) return { main: addr };
+  if (e.place && !isGeneric(e.place)) return { main: [e.place, e.city].filter(Boolean).join(' ') };
+  return {};
+}

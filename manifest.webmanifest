@@ -1,0 +1,16 @@
+{
+  "name": "Trip Wise",
+  "short_name": "Trip Wise",
+  "description": "The trip plan for the whole group: what's next, wake-up times, meals, trains and hotels — just ask.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fbf8f2",
+  "theme_color": "#0d5c63",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -287,3 +287,5 @@ html,body{overflow-x:clip}
 #top h1{font-size:min(1.45rem,7.2vw);overflow-wrap:break-word}
 #top p{font-size:min(.95rem,4.3vw)}
 .iconbtn{font-size:min(.95rem,4.2vw);min-width:44px;padding:0 10px}
+/* the ticket's Close button: dark, never squeezed, always easy to find */
+#big .tvbar .btn{flex:none;background:#111;color:#fff;border-color:#111;min-height:48px;font-weight:700}

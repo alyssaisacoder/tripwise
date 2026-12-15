@@ -17,7 +17,7 @@ Trip Wise is Splitwiser's sister app. It uses the same Firebase project, so a tr
 - "I'm lost / need help" in Ask shows the hotel card (with copy buttons) and the emergency numbers.
 - Text size can be changed with the **AA** button at the top.
 
-- **Tickets**: a 🎫 **Show ticket** button on the plan item, a **My tickets** list at the bottom of Today, and "Show my tickets" in Ask. Tickets open full screen, page by page (big enough to scan a QR code), with the original PDF one tap away.
+- **Tickets**: a 🎫 **Show ticket** button on the plan item, a **My tickets** list at the bottom of Today, and "Show my tickets" in Ask. Tickets open full screen, page by page (big enough to scan a QR code), with **✕ Close** always in the top corner and a button to save or share the original PDF.
 
 Questions it understands include wake-up times, breakfast, lunch and dinner, what's next, today's or tomorrow's plan, trains, buses and cars, flights (terminal, seats, the flight home), which hotel tonight, check-in and check-out, meeting points, what to bring, when we leave, what time it is there, and "I'm lost". It also understands places by name ("When is the Chiikawa market?", "How do we get to Disney?") and days like tomorrow, Friday, 24 Dec, Christmas Eve or day 3.
 

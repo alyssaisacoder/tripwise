@@ -1,5 +1,5 @@
 // Keeps Trip Wise opening without signal. Plan data itself is kept on each phone by Firebase.
-const CACHE = 'tripwise-v10';
+const CACHE = 'tripwise-v11';
 const TILES = 'tripwise-tiles';
 const SHELL = ['./', './index.html', './style.css', './app.js', './core.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png'];
 self.addEventListener('install', e => {

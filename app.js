@@ -383,23 +383,33 @@ function bigMode(on) {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && document.body.classList.contains('bigopen') && 'wakeLock' in navigator) navigator.wakeLock.request('screen').then(l => { wakeLock = l; }).catch(() => { }); });
 // iPhone ignores "no zoom" in the page settings, so pinch-zoom is stopped here (except on tickets and the map).
 for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => { if (!document.body.classList.contains('bigopen') && !e.target.closest?.('.tripmap')) e.preventDefault(); }, { passive: false });
-function closeBig() { bigMode(false); const o = $('#big'); (o._urls || []).forEach(u => URL.revokeObjectURL(u)); o._urls = null; o.hidden = true; o.innerHTML = ''; o.className = ''; }
+// While someone pinches to zoom, the bar with the Close button stays at the top of the screen at its normal size.
+function pinBar(bar) {
+  const v = window.visualViewport; if (!v || !bar) return () => { };
+  const f = () => { bar.style.transformOrigin = '0 0'; bar.style.transform = v.scale > 1.01 ? `translate(${v.offsetLeft}px,${v.offsetTop}px) scale(${1 / v.scale})` : ''; };
+  v.addEventListener('resize', f); v.addEventListener('scroll', f); f();
+  return () => { v.removeEventListener('resize', f); v.removeEventListener('scroll', f); };
+}
+let unpinBar = null;
+function closeBig() { unpinBar?.(); unpinBar = null; bigMode(false); const o = $('#big'); (o._urls || []).forEach(u => URL.revokeObjectURL(u)); o._urls = null; o.hidden = true; o.innerHTML = ''; o.className = ''; }
 async function openTicket(planId, fid) {
   const p = S.plan.find(x => x.id === planId); const f = p?.files?.find(x => x.id === fid); if (!f) return;
   const o = $('#big'); o.hidden = false; o.className = 'tv'; bigMode(true);
-  o.innerHTML = `<div class="tvbar"><b>${esc(f.name)}</b><button class="btn" data-x>Close</button></div><div class="tvb" id="tvb"><p class="big">Opening…</p></div>`;
-  o.querySelector('[data-x]').onclick = closeBig;
+  o.innerHTML = `<div class="tvbar"><b>${esc(f.name)}</b><button class="btn" data-x><span aria-hidden="true">✕</span> Close</button></div><div class="tvb" id="tvb"><p class="big">Opening…</p></div>`;
+  o.querySelector('[data-x]').onclick = closeBig; unpinBar?.(); unpinBar = pinBar(o.querySelector('.tvbar'));
   let rec = await idb.get(fkey(fid)).catch(() => null);
   if (!rec && navigator.onLine) { try { rec = await fetchFile(f); } catch (e) { console.error(e); } }
   const body = o.querySelector('#tvb'); if (!body) return;
   if (!rec) { body.innerHTML = `<p class="big">This ticket isn’t saved on this phone yet.</p><p>Open Trip Wise once with Wi-Fi or mobile data and it saves by itself.</p>`; return; }
   const urls = []; const u = b => { const x = URL.createObjectURL(b); urls.push(x); return x; };
-  const imgs = rec.pages?.length ? rec.pages : rec.mime === 'image/jpeg' ? [rec.main] : [];
+  const isPdf = rec.mime === 'application/pdf'; let imgs = rec.pages?.length ? rec.pages : rec.mime === 'image/jpeg' ? [rec.main] : [];
+  // A PDF without page pictures is drawn here, so it never has to open in a page with no way back.
+  if (!imgs.length && isPdf) { try { imgs = (await pdfPages(rec.main)).map(d => dataToBlob(d)).filter(Boolean); } catch (e) { console.warn(e); } if (!body.isConnected) return; }
   body.innerHTML = `<p class="tvsub">${esc(p.title)}${p.date ? ' · ' + esc(dShort(p.date)) : ''}${p.time ? ' · ' + esc(t12(p.time)) : ''}</p>
     ${imgs.map((b, i) => `<img class="tvimg" alt="Ticket page ${i + 1}" src="${u(b)}">`).join('')}
-    ${rec.mime === 'application/pdf' ? `<a class="btn wide" href="${u(rec.main)}" target="_blank" rel="noopener">Open the original PDF</a>` : ''}
+    ${isPdf ? `${imgs.length ? '' : '<p>This PDF can’t be shown here right now. Save it to open it in another app.</p>'}<button class="btn wide" data-savepdf>Save or share the PDF</button>` : ''}
     <p class="muted">✓ Saved on this phone. Opens without internet. Turn the screen brightness up when scanning.</p>`;
-  o._urls = urls; o.scrollTop = 0;
+  o._urls = urls; o.scrollTop = 0; const sv = body.querySelector('[data-savepdf]'); if (sv) sv.onclick = () => saveFile(rec.main, (f.name || 'ticket').replace(/[\\/:*?"<>|]+/g, '').replace(/(\.pdf)?$/i, '.pdf'));
 }
 function ticketStatus() {
   const fsx = S.fileSync; const n = myFiles().length; if (!n) return '';
@@ -1213,6 +1223,11 @@ async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('Copied. Paste it into your taxi or map app.'); return; } catch (e) { }
   const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) { } ta.remove(); toast(ok ? 'Copied. Paste it into your taxi or map app.' : 'Couldn’t copy. Press and hold the text to copy it.');
+}
+async function saveFile(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare?.({ files: [file] }) && /Mobi|Android|iPhone|iPad/.test(navigator.userAgent)) { try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e?.name === 'AbortError') return; } }
+  download(name, blob, blob.type);
 }
 function download(name, text, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click();

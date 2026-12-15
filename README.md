@@ -4,7 +4,7 @@ The trip plan for the whole group, made for older travellers. Instead of asking 
 
 Trip Wise is Splitwiser's sister app. It uses the same Firebase project, so a trip's flights, hotels, trains and activities logged in Splitwiser appear in the plan by themselves.
 
-## What guests see
+## What everyone else sees
 - **Today**: notices, what's happening now, the big **Next** card (time, place, meeting point, what to bring), today's list, tonight's hotel, and tomorrow's wake-up time and first plan.
 - **All days**: the whole trip day by day, with the hotel for each night.
 - **Ask**: type (or use the keyboard microphone) and get a plain answer with the details. There are also big buttons for common questions. **Read aloud** speaks the answer. The questions are understood on the phone itself. Nothing is sent to any AI or outside service, and it works without signal.
@@ -61,7 +61,7 @@ Nothing changes until you tap **Yes, change it** (or type "yes"). For items that
 | Splitwiser members | ✓ | ✗ | ✓ (in Splitwiser) |
 | Guests | ✓ | ✗ | ✗ |
 
-- **Guests join** with the invite link, the **guest password** (separate from Splitwiser's) **and** an organiser's approval, up to the guest limit.
+- **People join by name**: the invite link, their **name exactly as it's written in Splitwiser → People** (capitals don't matter) and the **group password**. No approval step. Only those names work, so Trip Wise can't have more people than the trip. Each name works on one phone; **Reset** frees it for a new phone.
 - Organisers can make a guest or a Splitwiser member an organiser, and remove them again. Appointed organisers can step down. The creator can't be removed.
 - All of this is enforced by `firestore.rules`, not only by the app.
 
@@ -91,7 +91,7 @@ You can be the organiser on as many devices as you like:
 - On another phone (or a home-screen app on iPhone, which keeps its own storage), use **For organisers → Link a Splitwiser trip** with the Splitwiser invite link, the trip's Splitwiser password and your creator code.
 - **Copied from Splitwiser automatically** (when you open the trip): flights, hotels (one entry per hotel, even with several rooms), and trains and activities **that have a date and time**. Plain spending (taxi fares, meals) stays in Splitwiser. Prices, payers, booking numbers and PNRs are never copied. To change a copied booking, change it in Splitwiser. In Trip Wise you can add a meeting point, what to bring, notes and the local-language address, or hide it.
 - **Add your own plans**: Wake-up, Meal, Meet-up, Activity, Train/bus/car, Flight, Hotel, Notice, Free time. Wake-ups, meals, meet-ups, notices and free time can **repeat every day** until a date (e.g. breakfast 7:30 every day 23–25 Dec).
-- **Organise tab**: approve or decline guests, the invite link and guest password, the guest limit, organisers, trip details (your name on the join screen, extra emergency notes such as the insurance hotline) and the trip time zone. All times are local trip times. The organiser's phone number isn't shown anywhere.
+- **Organise tab**: the invite link and group password, who has joined, reset a name, organisers, trip details (your name on the join screen, extra emergency notes such as the insurance hotline) and the trip time zone. Names are added, renamed and removed in Splitwiser → People.
 
 ## Security (same approach as Splitwiser)
 - Only approved people can read a trip's plan. Only organisers can write to it (database rules).
@@ -106,6 +106,6 @@ You can be the organiser on as many devices as you like:
 1. **Firebase rules**: in the Firebase console (project `splitwiser-306f8`) → Firestore → Rules, replace everything with `firestore.rules` from this folder and **Publish**. It contains Splitwiser's rules unchanged, plus two lines that let your linked phones read a trip, plus the Trip Wise rules. Nothing else in Firebase needs changing (same project, same anonymous sign-in, same creator code).
 2. **Host**: create a public GitHub repo named `tripwise`, upload all the files in this folder (keep the `icons` folder), then go to Settings → Pages → Deploy from branch `main` / root. It will be at `https://alyssaisacoder.github.io/tripwise/`.
 3. **Splitwiser update (recommended)**: upload the new `sw.js` from `splitwiser-update/` to the `splitwiser` repo. It stops Splitwiser from clearing Trip Wise's offline copy, because both apps live on the same website.
-4. Open Trip Wise on your phone, open your trip, go to **Organise** → set a guest password → **Send invite**. Approve each person when they ask to join.
+4. Open Trip Wise on your phone and open your trip, so it copies the bookings from Splitwiser. Then share the Trip Wise link and group password (Splitwiser → People, or Trip Wise → Organise).
 
 `core.js` holds the question answering and schedule logic. `app.js` holds the screens and the database.

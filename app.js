@@ -86,11 +86,15 @@ const idb = (() => {
 const S = {
   store: null, uid: null, view: 'home', tab: ls.get('tw-tab', 'today'), tripId: null, role: null,
   trips: ls.get('tw-trips', []), pub: null, info: null, plan: [], planLoaded: false,
-  guests: [], access: null, key: null, admins: [], linked: [], swTrip: null, swItems: null,
+  guests: [], roster: undefined, costs: null, key: null, admins: [], linked: [], swTrip: null, swItems: null,
   asks: [], askDraft: '', unsub: [], reqSubs: {}, syncing: false, syncNote: '', autoSpeak: ls.get('tw-speak', false),
   saved: new Set(), fileSync: null, seen: [], lastImport: ls.get('tw-lastimp', null), askMode: ls.get('tw-askmode', 'ask'), planLog: [], planDraft: ''
 };
 const isOrg = () => ORG_ROLES.includes(S.role);
+// People join by typing their name. This is how a typed name is matched: capitals and extra spaces don't matter.
+// Splitwiser uses the same rule when it writes the list of names.
+const nameKey = v => 'n-' + String(v || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ').replace(/\//g, '-').slice(0, 60);
+const rosterName = k => S.roster?.show?.[(S.roster?.names || []).indexOf(k)] || '';
 const canSync = () => S.role === 'owner' || S.role === 'linked';
 function saveTrips() { ls.set('tw-trips', S.trips); }
 function upsertTrip(e) { const i = S.trips.findIndex(x => x.id === e.id); if (i < 0) S.trips.push(e); else S.trips[i] = { ...S.trips[i], ...e }; saveTrips(); }
@@ -120,7 +124,7 @@ async function firebaseStore(cfg) {
   const app = initializeApp(cfg); const auth = A.getAuth(app);
   const user = await new Promise((res, rej) => { const un = A.onAuthStateChanged(auth, u => { if (u) { un(); res(u); } }); A.signInAnonymously(auth).catch(e => { if (!auth.currentUser) rej(e); }); });
   let db; try { db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) }); } catch (e) { db = F.getFirestore(app); }
-  const { doc, collection, onSnapshot, setDoc, getDoc, getDocFromServer, deleteDoc, updateDoc, deleteField } = F;
+  const { doc, collection, onSnapshot, setDoc, getDoc, getDocFromServer, deleteDoc, updateDoc, deleteField, writeBatch } = F;
   const bg = p => p.catch(e => { console.error(e); toast(e?.code === 'permission-denied' ? 'Not allowed. Only organisers can change the plan.' : 'Couldn’t save. It will retry when you have signal.'); });
   const T = (id, ...p) => doc(db, 'trips', id, ...p);
   const C = (id, c) => collection(db, 'trips', id, c);
@@ -139,19 +143,24 @@ async function firebaseStore(cfg) {
     subItems: (id, cb, err) => subCol(C(id, 'items'), cb, err),
     subPlan: (id, cb, err) => subCol(C(id, 'plan'), cb, err),
     subWise: (id, d, cb, err) => subDoc(T(id, 'wise', d), cb, err),
-    subGuests: (id, cb) => subCol(C(id, 'guests'), cb),
+    subSeats: (id, cb) => subCol(C(id, 'seats'), cb),
     subAdmins: (id, cb) => subCol(C(id, 'admins'), cb),
     subLinked: (id, cb) => subCol(C(id, 'linked'), cb),
-    subMyGuest: (id, cb) => subDoc(T(id, 'guests', user.uid), cb),
+    subMySeat: (id, k, cb) => subDoc(T(id, 'seats', k), cb),
     subMyAdmin: (id, cb) => subDoc(T(id, 'admins', user.uid), cb),
     getPub: async id => { try { return await read(T(id, 'wise', 'pub')); } catch (e) { return null; } },
-    async requestGuest(id, name, pw) { const r = T(id, 'guests', user.uid); await deleteDoc(r).catch(() => { }); await setDoc(r, { name, pw, at: Date.now(), status: 'pending' }); },
-    cancelGuest: id => deleteDoc(T(id, 'guests', user.uid)).catch(() => { }),
+    // Joining by name: takes the name for this phone, and lets go of any other name this phone had.
+    async takeSeat(id, key, name, pw) {
+      const me = T(id, 'seated', user.uid); let old = null; try { old = (await read(me))?.key || null; } catch (e) { }
+      if (old === key) { try { if ((await read(T(id, 'seats', key)))?.uid === user.uid) return; } catch (e) { } }
+      const b = writeBatch(db); if (old && old !== key) { let mine = false; try { mine = (await read(T(id, 'seats', old)))?.uid === user.uid; } catch (e) { } if (mine) b.delete(T(id, 'seats', old)); }
+      b.set(T(id, 'seats', key), { uid: user.uid, name, pw, at: Date.now() }); b.set(me, { key, at: Date.now() }); await b.commit();
+    },
+    async leaveSeat(id) { try { const k = (await read(T(id, 'seated', user.uid)))?.key; if (k) await deleteDoc(T(id, 'seats', k)); await deleteDoc(T(id, 'seated', user.uid)); } catch (e) { } },
+    async freeSeat(id, key, u) { if (u) { await deleteDoc(T(id, 'admins', u)).catch(() => { }); await deleteDoc(T(id, 'seated', u)).catch(() => { }); } await deleteDoc(T(id, 'seats', key)); },
     link: (id, name, code, pw) => setDoc(T(id, 'linked', user.uid), { name, code, pw, at: Date.now() }),
     setWise: (id, d, data, merge = true) => bg(setDoc(T(id, 'wise', d), data, { merge })),
     setWiseNow: (id, d, data) => setDoc(T(id, 'wise', d), data, { merge: true }),
-    setGuest: (id, u, status) => bg(updateDoc(T(id, 'guests', u), { status })),
-    delGuest: (id, u) => bg(deleteDoc(T(id, 'guests', u))),
     setAdmin: (id, u, name) => bg(setDoc(T(id, 'admins', u), { name, by: user.uid, at: Date.now() })),
     delAdmin: (id, u) => bg(deleteDoc(T(id, 'admins', u))),
     delLinked: (id, u) => bg(deleteDoc(T(id, 'linked', u))),
@@ -164,12 +173,12 @@ async function firebaseStore(cfg) {
     forWFile: (id, fid, f) => updateDoc(T(id, 'wfile', fid), { for: f }),
     setSeen: (id, data) => setDoc(T(id, 'wseen', user.uid), data).catch(() => { }),
     subSeen: (id, cb) => subCol(C(id, 'wseen'), cb),
-    async wipe(id, plan, guests, admins, linked, seen) {
+    async wipe(id, plan, seats, admins, linked, seen) {
       for (const p of plan) { for (const f of p.files || []) for (const fid of fileDocIds(f)) await deleteDoc(T(id, 'wfile', fid)).catch(() => { }); await deleteDoc(T(id, 'plan', p.id)).catch(() => { }); }
       for (const x of seen || []) await deleteDoc(T(id, 'wseen', x.id)).catch(() => { });
-      for (const g of guests) await deleteDoc(T(id, 'guests', g.id)).catch(() => { });
+      for (const g of seats) { await deleteDoc(T(id, 'seated', g.uid)).catch(() => { }); await deleteDoc(T(id, 'seats', g.id)).catch(() => { }); }
       for (const a of admins) await deleteDoc(T(id, 'admins', a.id)).catch(() => { });
-      for (const d of ['access', 'key', 'info', 'pub']) await deleteDoc(T(id, 'wise', d)).catch(() => { });
+      for (const d of ['access', 'roster', 'costs', 'key', 'info', 'pub']) await deleteDoc(T(id, 'wise', d)).catch(() => { });
       for (const l of linked) await deleteDoc(T(id, 'linked', l.id)).catch(() => { });
     },
     clearCache: async () => { try { await F.terminate(db); await F.clearIndexedDbPersistence(db); } catch (e) { } setTimeout(() => location.reload(), 1200); }
@@ -178,7 +187,7 @@ async function firebaseStore(cfg) {
 
 /* ================= opening a trip: who am I here? ================= */
 function stopTrip() { S.unsub.forEach(u => { try { u(); } catch (e) { } }); S.unsub = []; }
-function resetTrip() { S.mapDay = null; S.pinMode = null; MAPFIT = ''; S.planLog = []; S.fileSync = null; S.seen = []; S.pub = null; S.info = null; S.plan = []; S.planLoaded = false; S.guests = []; S.access = null; S.key = null; S.admins = []; S.linked = []; S.swTrip = null; S.swItems = null; S.asks = []; S.syncNote = ''; }
+function resetTrip() { S.mapDay = null; S.pinMode = null; MAPFIT = ''; S.planLog = []; S.fileSync = null; S.seen = []; S.pub = null; S.info = null; S.plan = []; S.planLoaded = false; S.guests = []; S.roster = undefined; S.costs = null; S.key = null; S.myGuestName = ''; S.admins = []; S.linked = []; S.swTrip = null; S.swItems = null; S.asks = []; S.syncNote = ''; }
 async function roleFor(id) {
   // 1. Splitwiser creator, the creator's linked phone, or a Splitwiser member (same phone/browser as Splitwiser)?
   try {
@@ -191,62 +200,62 @@ async function roleFor(id) {
       return 'member';
     }
   } catch (e) { if (e?.code !== 'permission-denied') return S.trips.find(x => x.id === id)?.role || null; }
-  // 2. Organiser appointed by someone, or a guest?
+  // 2. Organiser appointed by someone, or someone who joined by name?
+  let mine = null;
+  try { const k = (await S.store.getDocIn(id, 'seated', S.uid))?.key; if (k) { const seat = await S.store.getDocIn(id, 'seats', k).catch(e => { if (e?.code === 'permission-denied') return null; throw e; }); if (seat?.uid === S.uid) mine = { k, name: seat.name }; } }
+  catch (e) { if (e?.code !== 'permission-denied') return S.trips.find(x => x.id === id)?.role || null; }
+  if (mine) { S.mySeat = mine.k; S.myGuestName = mine.name; }
   if (await S.store.hasDoc(id, 'admins', S.uid)) return 'admin';
-  let g = null; try { g = await S.store.getDocIn(id, 'guests', S.uid); } catch (e) { if (e?.code !== 'permission-denied') return S.trips.find(x => x.id === id)?.role || null; }
-  if (g?.status === 'approved') return 'guest';
-  if (g?.status === 'pending') return 'pending';
-  if (g?.status === 'declined') return 'declined';
+  if (mine) return 'guest';
   return 'none';
 }
 async function openTrip(id) {
-  stopTrip(); resetTrip(); S.tripId = id; S.role = null; S.view = 'trip';
+  stopTrip(); resetTrip(); S.tripId = id; S.role = null; S.view = 'trip'; S.mySeat = null;
   render();
   const role = await roleFor(id);
   if (S.tripId !== id) return;
-  if (!role || role === 'none' || role === 'declined') {
-    if (role === 'declined') toast('The organiser didn’t approve this phone. Ask them, then try again.');
+  if (!role || role === 'none') {
     const known = S.trips.find(x => x.id === id); if (known && role) dropTrip(id);
     S.view = 'home'; S.tripId = null; render(); if (role === 'none') joinSheet(id); return;
   }
-  if (role === 'pending') { upsertTrip({ id, state: 'pending', role: 'pending' }); S.view = 'home'; S.tripId = null; watchPending(); render(); return; }
   S.role = role; ls.set('tw-last', id);
   if (!isOrg() && S.tab === 'people') S.tab = 'today';
   const lost = () => lostAccess(id);
   S.unsub.push(S.store.subPlan(id, p => { S.plan = p; S.planLoaded = true; render(true); scheduleSync(); scheduleFiles(); }, e => { console.error(e); if (e?.code === 'permission-denied') lost(); }));
   S.unsub.push(S.store.subWise(id, 'pub', d => { S.pub = d; upsertTrip({ id, name: d?.name || S.swTrip?.name || 'Trip', start: d?.start || '', end: d?.end || '', role, state: 'in' }); render(true); }));
   S.unsub.push(S.store.subWise(id, 'info', d => { S.info = d; render(true); }));
+  const subCosts = () => { if (S.tripId !== id) return; S.unsub.push(S.store.subWise(id, 'costs', d => { S.costs = d; render(true); }, () => { S.costs = null; render(true); setTimeout(subCosts, 15000); })); }; subCosts();
   if (isOrg()) {
-    S.unsub.push(S.store.subGuests(id, g => { S.guests = g; render(true); }));
+    S.unsub.push(S.store.subSeats(id, g => { S.guests = g; render(true); }));
     S.unsub.push(S.store.subAdmins(id, a => { S.admins = a; render(true); }));
-    S.unsub.push(S.store.subLinked(id, l => { S.linked = l; render(true); }));
-    S.unsub.push(S.store.subWise(id, 'access', d => { S.access = d; render(true); }));
+    if (canSync()) S.unsub.push(S.store.subLinked(id, l => { S.linked = l; render(true); }));
+    S.unsub.push(S.store.subWise(id, 'roster', d => { S.roster = d; syncRoster(); render(true); }));
     S.unsub.push(S.store.subWise(id, 'key', d => { S.key = d; render(true); }));
     S.unsub.push(S.store.subSeen(id, d => { S.seen = d; render(true); }));
   }
-  if (role === 'guest') S.unsub.push(S.store.subMyGuest(id, d => { if (d?.name) { S.myGuestName = d.name; if (!myName()) ls.set('tw-name', d.name); } }));
+  if (role === 'guest' && S.mySeat) S.unsub.push(S.store.subMySeat(id, S.mySeat, d => { if (d?.name) { S.myGuestName = d.name; if (!myName()) ls.set('tw-name', d.name); } else if (navigator.onLine) lost(); }));
   if (role === 'admin') S.unsub.push(S.store.subMyAdmin(id, d => { if (d === null && S.role === 'admin') { toast('You are no longer an organiser of this trip.'); openTrip(id); } }));
   if (canSync() || role === 'member') {
     S.unsub.push(S.store.subTrip(id, t => {
       if (!t) { lost(); return; } S.swTrip = { ...t, id };
-      if (canSync()) ensureSetup(); render(true);
+      if (canSync()) { ensureSetup(); syncRoster(); } render(true);
     }, e => { if (e?.code === 'permission-denied') lost(); }));
   }
   if (canSync()) S.unsub.push(S.store.subItems(id, its => { S.swItems = its; scheduleSync(); }, () => { }));
   render(); scrollTo(0, 0);
 }
 function lostAccess(id) {
-  stopTrip(); dropTrip(id); S.view = 'home'; S.tripId = null; resetTrip(); S.role = null;
-  render(); toast('You no longer have access to that trip.'); S.store.clearCache?.();
+  const was = S.role; stopTrip(); dropTrip(id); S.view = 'home'; S.tripId = null; resetTrip(); S.role = null;
+  render(); toast(was === 'member' || was === 'guest' ? 'This phone can’t open that trip any more. To get back in, open the Trip Wise link and type your name.' : 'You no longer have access to that trip.'); S.store.clearCache?.();
 }
-function watchPending() {
-  for (const t of S.trips.filter(x => x.state === 'pending')) {
-    if (S.reqSubs[t.id]) continue;
-    S.reqSubs[t.id] = S.store.subMyGuest(t.id, r => {
-      if (r?.status === 'approved') { S.reqSubs[t.id]?.(); delete S.reqSubs[t.id]; upsertTrip({ id: t.id, state: 'in', role: 'guest' }); toast(`You’re in: ${t.name || 'trip'}`); if (S.view === 'home') openTrip(t.id); }
-      else if (r?.status === 'declined' || r === null) { S.reqSubs[t.id]?.(); delete S.reqSubs[t.id]; if (r?.status === 'declined') { dropTrip(t.id); toast('The organiser didn’t approve the request.'); } if (S.view === 'home') render(); }
-    });
-  }
+// Join requests from before joining by name: nothing to wait for any more.
+function dropPending() { if (S.trips.some(x => x.state === 'pending')) { S.trips = S.trips.filter(x => x.state !== 'pending'); saveTrips(); } }
+// The names allowed in are the trip's people in Splitwiser. Splitwiser keeps the list up to date; this covers trips made before that.
+function syncRoster() {
+  const t = S.swTrip; if (!canSync() || !t || S.roster === undefined) return;
+  const names = [], show = []; for (const m of (t.members || []).filter(m => !m.left && m.uid !== t.owner)) { const k = nameKey(m.name); if (!names.includes(k)) { names.push(k); show.push(m.name); } }
+  if (S.roster && S.roster.show?.join('\n') === show.join('\n')) return;
+  S.roster = { names, show }; S.store.setWise(t.id, 'roster', { names, show, at: Date.now() }, false);
 }
 
 /* ================= organiser setup + copying bookings from Splitwiser ================= */
@@ -353,7 +362,7 @@ async function syncFiles() {
 }
 // Lets organisers see whose phone has the tickets saved.
 function myDisplayName() {
-  return S.myGuestName || (S.access?.guests || []).find(g => g.uid === S.uid)?.name || (S.swTrip?.members || []).find(m => m.uid === S.uid)?.name
+  return S.myGuestName || (S.swTrip?.members || []).find(m => m.uid === S.uid)?.name
     || S.admins.find(a => a.id === S.uid)?.name || myName() || (isOrg() ? orgName() : 'Someone');
 }
 function reportSeen(want) {
@@ -412,6 +421,7 @@ const IC = {
   ask: '<svg viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.1A8.5 8.5 0 1 1 21 12z"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.4M12 16.6h.01"/></svg>',
   map: '<svg viewBox="0 0 24 24"><path d="M9 4 3.5 6v14L9 18l6 2 5.5-2V4L15 6 9 4z"/><path d="M9 4v14M15 6v14"/></svg>',
   people: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14a6.5 6.5 0 0 1 3.5 6"/></svg>',
+  costs: '<svg viewBox="0 0 24 24"><path d="M5 3v18l2.3-1.5L9.7 21l2.3-1.5 2.3 1.5 2.4-1.5L19 21V3l-2.3 1.5L14.3 3 12 4.5 9.7 3 7.3 4.5z"/><path d="M9 9.5h6M9 13.5h6"/></svg>',
   speaker: '<svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 8.8a4.5 4.5 0 0 1 0 6.4M18.3 6a8.5 8.5 0 0 1 0 12"/></svg>'
 };
 function render(keep) {
@@ -433,7 +443,7 @@ function renderHome() {
   const sw = (ls.get('tt-trips2', []) || []).filter(t => t && t.state === 'member' && t.id && !mine.some(m => m.id === t.id));
   const card = t => `<button class="tripcard" data-act="open" data-id="${esc(t.id)}">
       <b>${esc(t.name || 'Trip')}</b><span>${t.start ? esc(dShort(t.start)) + (t.end ? ' – ' + esc(dShort(t.end)) : '') : ''}</span>
-      <em>${t.state === 'pending' ? 'Waiting for the organiser to let you in' : t.role === 'guest' || t.role === 'member' ? 'Open the plan' : ORG_ROLES.includes(t.role) ? 'Organiser' : ''}</em></button>`;
+      <em>${t.role === 'guest' || t.role === 'member' ? 'Open the plan' : ORG_ROLES.includes(t.role) ? 'Organiser' : ''}</em></button>`;
   $('#main').innerHTML = `<div class="pad">
     ${mine.length ? `<h2>Your trips</h2><div class="stack">${mine.map(card).join('')}</div>` : `<div class="hello"><p class="big">Welcome!</p><p>Open the invite link from your organiser to see the trip plan.</p></div>`}
     ${sw.length ? `<h2>Your Splitwiser trips</h2><p class="muted">Trips on this phone from Splitwiser. Open one to plan it.</p><div class="stack">${sw.map(t => card({ ...t, role: t.own ? 'owner' : 'member' })).join('')}</div>` : ''}
@@ -452,11 +462,11 @@ function renderTrip() {
   const n = now();
   header(t.name || 'Trip', `${esc(dLong(n.date))} · ${esc(t12(String(Math.floor(n.min / 60)).padStart(2, '0') + ':' + String(n.min % 60).padStart(2, '0')))}${TZ_PLACE[tz()] ? ' in ' + esc(TZ_PLACE[tz()]) : ''}`, true);
   if (!S.role) { $('#main').innerHTML = '<div class="pad"><p class="muted big">Opening the trip…</p></div>'; $('#nav').hidden = true; return; }
-  const tabs = [['today', 'Today'], ['days', 'All days'], ['ask', isOrg() ? 'Chat' : 'Ask'], ['map', 'Map']]; if (isOrg()) tabs.push(['people', 'Organise']);
+  const tabs = [['today', 'Today'], ['days', 'All days'], ['ask', isOrg() ? 'Chat' : 'Ask'], ['map', 'Map']]; if (S.costs) tabs.push(['costs', 'Costs']); if (isOrg()) tabs.push(['people', 'Organise']);
   if (!tabs.some(x => x[0] === S.tab)) S.tab = 'today';
   $('#nav').hidden = false; $('#nav').style.gridTemplateColumns = `repeat(${tabs.length},1fr)`;
   $('#nav').innerHTML = tabs.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}" aria-current="${S.tab === k ? 'page' : 'false'}">${IC[k === 'people' ? 'people' : k]}<span>${l}</span></button>`).join('');
-  const body = { today: viewToday, days: viewDays, ask: viewAsk, map: viewMap, people: viewPeople }[S.tab]();
+  const body = { today: viewToday, days: viewDays, ask: viewAsk, map: viewMap, costs: viewCosts, people: viewPeople }[S.tab]();
   $('#main').innerHTML = `<div class="pad">${!S.planLoaded ? '<p class="muted">Loading the plan…</p>' : ''}${body}</div>`;
   if (S.tab === 'map') { const c = document.querySelector('.daychips .on'); if (c) c.parentElement.scrollLeft = c.offsetLeft - (c.parentElement.clientWidth - c.offsetWidth) / 2; mountMap(); runGeo(); }
   if (S.tab === 'days' && S.scrollToday) { S.scrollToday = false; document.getElementById('d-' + now().date)?.scrollIntoView({ block: 'start' }); scrollBy(0, -8); }
@@ -560,7 +570,7 @@ function moreHtml() {
       <div class="seg big" role="group" aria-label="Text size">${[1, 2, 3].map(k => `<button data-act="fs" data-k="${k}" class="${fs === k ? 'on' : ''}" style="font-size:${[1, 1.15, 1.3][k - 1]}rem">${['Normal', 'Large', 'Largest'][k - 1]}</button>`).join('')}</div>
       <label class="check"><input type="checkbox" data-act="autospeak" ${S.autoSpeak ? 'checked' : ''}> Read answers aloud automatically</label>
       ${isIOS() && !standalone() ? `<h3>Keep it on your phone</h3><p>Tap the Share button ⬆️ then <b>Add to Home Screen</b> so Trip Wise opens like an app.</p>` : !isIOS() && !standalone() ? `<h3>Keep it on your phone</h3><p>In the browser menu (⋮), tap <b>Add to Home screen</b> or <b>Install app</b> so Trip Wise opens like an app.</p>` : ''}
-      <p class="muted">${S.role === 'guest' ? 'You joined as a guest. You can see the plan but not the spending.' : S.role === 'member' ? 'You’re in this trip on Splitwiser, so you can see the plan here too.' : 'You are an organiser of this trip.'}</p>
+      <p class="muted">${S.role === 'guest' ? S.costs ? 'You can see the plan and a summary of the costs.' : 'You can see the plan, but not any costs.' : S.role === 'member' ? 'You’re in this trip on Splitwiser, so you can see the plan here too.' : 'You are an organiser of this trip.'}</p>
       ${S.role === 'guest' ? `<button class="linkbtn danger" data-act="leave">Leave this trip on this phone</button>` : ''}
     </details></div>`;
 }
@@ -819,6 +829,16 @@ function updateMap() {
   }
   const empty = document.getElementById('mapempty'); if (empty) empty.hidden = placed.length > 0 || !!S.geoProg;
 }
+/* ---- costs (view only, shown while the trip creator has the switch on in Splitwiser) ---- */
+const sgd = n => (n < 0 ? '-' : '') + 'S$' + Math.abs(Number(n) || 0).toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function viewCosts() {
+  const c = S.costs || {}; const ppl = c.people || [], pays = c.pays || [];
+  return `<h2>Trip costs</h2><div class="hello" style="margin-top:8px"><p class="muted">Total so far</p><p class="big">${esc(sgd(c.total))}</p></div>
+    <h2>To settle up</h2>${pays.length ? `<div class="stack">${pays.map(x => `<div class="prow"><b>${esc(x.from)} pays ${esc(x.to)}</b><span style="font-size:1.1rem;font-weight:700">${esc(sgd(x.amount))}</span></div>`).join('')}</div>` : '<p>Everyone is square. Nobody needs to pay anyone.</p>'}
+    <h2>Each person</h2><div class="stack">${ppl.map(x => `<div class="prow"><b>${esc(x.name)}</b><div style="width:100%">Paid ${esc(sgd(x.paid))} · Their share is ${esc(sgd(x.share))}</div></div>`).join('')}</div>
+    ${c.missing ? `<p class="muted">${Number(c.missing)} cost${c.missing > 1 ? 's are' : ' is'} not counted yet because the exchange rate is missing.</p>` : ''}
+    <p class="muted">You can look but not change anything here. If something is wrong, tell ${esc(orgName())}.${c.at ? ' Updated ' + esc(new Date(c.at).toLocaleString('en-SG', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })) + '.' : ''}</p>`;
+}
 function viewMap() {
   const n = now(); const ds = days();
   if (!ds.length) return '<p class="muted big">Nothing is planned yet.</p>';
@@ -843,8 +863,7 @@ function viewMap() {
 /* ---- organisers ---- */
 function inviteLink() { return location.origin + location.pathname.replace(/index\.html$/, '') + '?join=' + S.tripId; }
 function viewPeople() {
-  const acc = S.access || { guestUids: [], guests: [], max: 12 };
-  const pending = S.guests.filter(g => g.status === 'pending');
+  const names = S.roster?.names || []; const seats = Object.fromEntries(S.guests.map(g => [g.id, g])); const inN = names.filter(k => seats[k]).length;
   const adminIds = new Set(S.admins.map(a => a.id));
   const sw = (S.swTrip?.members || []).filter(m => m.uid && m.uid !== S.swTrip.owner);
   const i = S.info || {};
@@ -854,19 +873,18 @@ function viewPeople() {
     <p class="muted">Got a Trip Wise plan file (for example one Claude made for you from your bookings)? Add it here. You’ll see everything before it’s added, and you can change or delete any of it afterwards.</p>
     <div class="actions"><label class="btn primary">📥 Import from a file<input type="file" id="impfile" accept=".json,.txt,application/json,text/plain" hidden></label><button class="btn" data-act="imppaste">Paste instead</button></div>
     ${S.lastImport && S.lastImport.trip === S.tripId ? `<div class="notice">Imported ${S.lastImport.ids.length} item${S.lastImport.ids.length === 1 ? '' : 's'}. <button class="linkbtn" data-act="impundo">Undo this import</button></div>` : ''}
-    ${pending.length ? `<h2>Waiting to join (${pending.length})</h2><div class="stack">${pending.map(g => `<div class="prow"><b>${esc(g.name)}</b><div class="actions"><button class="btn primary" data-act="approve" data-u="${esc(g.id)}">Let in</button><button class="btn" data-act="decline" data-u="${esc(g.id)}">Decline</button></div></div>`).join('')}</div>` : ''}
-    <h2>Invite guests</h2>
-    <p class="muted">Guests (e.g. parents, aunties, uncles) can see the plan and ask questions. They can’t change anything or see any spending.</p>
+    <h2>Invite people</h2>
+    <p class="muted">They open the link, type their <b>name exactly as below</b>, and the <b>group password</b>. They can see the plan and ask questions, but can’t change anything. ${S.costs ? 'They can also see the cost summary, because you turned that on in Splitwiser.' : 'They don’t see any costs.'}</p>
     ${S.key ? `<div class="code">${esc(inviteLink())}</div>
-      <div class="pwrow"><span class="muted">Guest password</span><b>${S.showPw ? esc(S.key.pw) : '••••••'}</b><button class="linkbtn" data-act="showpw">${S.showPw ? 'Hide' : 'Show'}</button><button class="linkbtn" data-act="setpw">Change</button></div>
-      <div class="actions"><button class="btn primary" data-act="share">Send invite</button><button class="btn" data-act="copy">Copy link</button></div>
-      <div class="pwrow"><span class="muted">Guest limit</span><div class="stepper"><button data-act="max" data-d="-1" aria-label="Fewer">−</button><b>${acc.max}</b><button data-act="max" data-d="1" aria-label="More">+</button></div><span class="muted small">${acc.guestUids.length} joined</span></div>`
-      : `<p>Set a guest password first. Guests need the invite link <b>and</b> this password, and then you let each one in.</p><button class="btn primary" data-act="setpw">Set guest password</button>`}
+      <div class="pwrow"><span class="muted">Group password</span><b>${S.showPw ? esc(S.key.pw) : '••••••'}</b><button class="linkbtn" data-act="showpw">${S.showPw ? 'Hide' : 'Show'}</button><button class="linkbtn" data-act="setpw">Change</button></div>
+      <div class="actions"><button class="btn primary" data-act="share">Send invite</button><button class="btn" data-act="copy">Copy link</button></div>`
+      : `<button class="btn primary" data-act="setpw">Set the group password</button>`}
 
-    <h2>Guests (${acc.guests.length})</h2>
-    ${acc.guests.length ? `<div class="stack">${acc.guests.map(g => `<div class="prow"><b>${esc(g.name)}</b>${adminIds.has(g.uid) ? '<span class="pill">Organiser</span>' : ''}<div class="actions">
-        ${adminIds.has(g.uid) ? `<button class="btn" data-act="unadmin" data-u="${esc(g.uid)}">Remove as organiser</button>` : `<button class="btn" data-act="mkadmin" data-u="${esc(g.uid)}" data-n="${esc(g.name)}">Make organiser</button>`}
-        <button class="btn danger" data-act="rmguest" data-u="${esc(g.uid)}" data-n="${esc(g.name)}">Remove</button></div></div>`).join('')}</div>` : '<p class="muted">No guests yet.</p>'}
+    <h2>People (${inN} of ${names.length} joined)</h2>
+    ${names.length ? `<div class="stack">${names.map(k => { const g = seats[k]; return `<div class="prow"><b>${esc(rosterName(k) || k.slice(2))}</b>${g ? adminIds.has(g.uid) ? '<span class="pill">Organiser</span>' : '<span class="pill">Joined</span>' : '<span class="muted">Not joined yet</span>'}${g ? `<div class="actions">
+        ${adminIds.has(g.uid) ? `<button class="btn" data-act="unadmin" data-u="${esc(g.uid)}">Remove as organiser</button>` : `<button class="btn" data-act="mkadmin" data-u="${esc(g.uid)}" data-n="${esc(rosterName(k) || g.name)}">Make organiser</button>`}
+        <button class="btn" data-act="reseat" data-k="${esc(k)}" data-n="${esc(rosterName(k) || g.name)}">Reset</button></div>` : ''}</div>`; }).join('')}</div>` : '<p class="muted">No names yet.</p>'}
+    <p class="muted small">These are the trip’s people in Splitwiser, so nobody else can join. ${canSync() ? 'To add, rename or remove someone, go to <b>People</b> in Splitwiser.' : 'Only the trip creator can change them.'} Each name works on one phone. Tap <b>Reset</b> if someone changes phones.</p>
 
     <h2>Organisers</h2>
     <p class="muted">Like WhatsApp group admins: only organisers can add, change or delete anything in the plan.</p>
@@ -888,12 +906,12 @@ function viewPeople() {
 
     ${canSync() ? `<h2>Splitwiser</h2><p class="muted">Flights, hotels, and trains and activities that have a set date and time are copied across from Splitwiser automatically. Prices, payers and booking codes are never copied. ${esc(S.syncNote)}</p>
       <div class="actions"><button class="btn" data-act="sync">Update now</button><a class="btn" href="${esc(SPLITWISER_URL)}">Open Splitwiser</a></div>` : ''}
-    ${canSync() ? `<h2>Delete</h2><button class="btn danger" data-act="wipe">Delete this trip’s plan and guests</button>` : ''}`;
+    ${canSync() ? `<h2>Delete</h2><button class="btn danger" data-act="wipe">Delete this trip’s plan</button>` : ''}`;
 }
 function seenBlock() {
   const all = []; for (const p of S.plan) for (const f of p.files || []) all.push(f); if (!all.length) return '';
-  const acc = S.access || { guests: [] }; const by = Object.fromEntries(S.seen.map(x => [x.id, x]));
-  const people = [...acc.guests.map(g => ({ uid: g.uid, name: g.name })), ...(canSync() ? (S.swTrip?.members || []).filter(m => m.uid).map(m => ({ uid: m.uid, name: m.name })) : [])];
+  const by = Object.fromEntries(S.seen.map(x => [x.id, x]));
+  const people = [...S.guests.map(g => ({ uid: g.uid, name: rosterName(g.id) || g.name })), ...(canSync() ? (S.swTrip?.members || []).filter(m => m.uid).map(m => ({ uid: m.uid, name: m.name })) : [])];
   for (const x of S.seen) if (!people.some(p => p.uid === x.id)) people.push({ uid: x.id, name: x.name });
   const row = p => { const s = by[p.uid]; const need = all.filter(f => (f.for || []).includes('all') || (f.for || []).includes(p.uid)).length;
     const st = !need ? '<span class="muted">No tickets for them</span>' : !s ? '<span class="warn">Hasn’t opened Trip Wise yet</span>' : s.have >= s.need && s.need >= need ? `<span class="okc">✓ ${s.have} saved</span>` : `<span class="warn">${s.have} of ${Math.max(need, s.need)} saved</span>`;
@@ -983,27 +1001,24 @@ function joinSheet(pre) {
   const sh = openSheet(`<h2>Join a trip</h2>${iosTip()}<form id="jf" class="form">
     <label>Invite link or trip code<input name="code" value="${esc(pre || '')}" autocapitalize="off" autocomplete="off"></label>
     <p id="jinfo" class="muted"></p>
-    <label>Your name (how the group calls you)<input name="name" maxlength="40" value="${esc(myName())}" placeholder="e.g. Auntie Mei"></label>
-    <label>Guest password (ask the organiser)<input name="pw" maxlength="40" autocomplete="off" autocapitalize="off"></label>
-    <p class="err" id="jerr"></p><button class="btn primary wide">Ask to join</button></form>`);
+    <label>Your name, exactly as the organiser gave it to you<input name="name" maxlength="40" value="${esc(myName())}" autocapitalize="words" autocomplete="off"></label>
+    <label>Group password<input name="pw" maxlength="40" autocomplete="off" autocapitalize="off"></label>
+    <p class="err" id="jerr"></p><button class="btn primary wide">Open the plan</button></form>`);
   const f = sh.querySelector('#jf'); const info = sh.querySelector('#jinfo'); const err = m => sh.querySelector('#jerr').textContent = m;
   const look = async () => { const id = idOf(f.code.value); if (!id) { info.textContent = ''; return; } const p = await S.store.getPub(id); info.innerHTML = p ? `Trip: <b>${esc(p.name)}</b>${p.orgName ? ' · organised by ' + esc(p.orgName) : ''}` : 'Can’t find that trip. Check the link.'; };
   f.code.onchange = look; if (pre) look();
   f.onsubmit = async ev => {
     ev.preventDefault(); const id = idOf(f.code.value), name = stripLinks(f.name.value.trim()).slice(0, 40), pw = f.pw.value.trim();
-    if (!id) return err('Paste the invite link.'); if (!name) return err('Type your name.'); if (!pw) return err('Type the guest password.');
-    const b = f.querySelector('.btn'); b.disabled = true; b.textContent = 'Sending…';
-    try {
-      await S.store.requestGuest(id, name, pw); ls.set('tw-name', name);
-      const p = await S.store.getPub(id); upsertTrip({ id, name: p?.name || 'Trip', start: p?.start || '', end: p?.end || '', state: 'pending', role: 'pending' });
-      closeSheet(); watchPending(); render(); toast('Sent! The organiser needs to let you in.');
-    } catch (x) { console.error(x); b.disabled = false; b.textContent = 'Ask to join'; err(x?.code === 'permission-denied' ? 'Wrong password, or that trip isn’t taking guests yet. Check with the organiser.' : 'Couldn’t send. You need signal for this step.'); }
+    if (!id) return err('Paste the invite link.'); if (!name) return err('Type your name.'); if (!pw) return err('Type the group password.');
+    const b = f.querySelector('.btn'); b.disabled = true; b.textContent = 'Opening…';
+    try { await S.store.takeSeat(id, nameKey(name), name, pw); ls.set('tw-name', name); closeSheet(); toast(`Welcome, ${name}!`); openTrip(id); }
+    catch (x) { console.error(x); b.disabled = false; b.textContent = 'Open the plan'; err(x?.code === 'permission-denied' ? 'That name and password didn’t work. Type your name the way the organiser wrote it. If it’s right, your name may already be in use on another phone, so ask the organiser to reset it.' : 'Couldn’t connect. You need signal for this step.'); }
   };
 }
 function linkSheet() {
   const sh = openSheet(`<h2>Link a Splitwiser trip</h2><p class="muted">For the trip creator’s other phones. You need your creator code and the trip’s Splitwiser password.</p><form id="lf" class="form">
     <label>Splitwiser invite link or trip code<input name="code" autocapitalize="off" autocomplete="off"></label>
-    <label>Splitwiser trip password<input name="pw" autocomplete="off" autocapitalize="off"></label>
+    <label>Trip password (or group password)<input name="pw" autocomplete="off" autocapitalize="off"></label>
     <label>Your creator code<input name="cc" type="password" autocomplete="off"></label>
     <label>Name for this phone<input name="name" maxlength="40" value="${esc(myName() || 'My phone')}"></label>
     <p class="err" id="lerr"></p><button class="btn primary wide">Link</button></form>`);
@@ -1016,15 +1031,14 @@ function linkSheet() {
   };
 }
 function pwSheet() {
-  const sh = openSheet(`<h2>Guest password</h2><form id="pf" class="form"><label>New guest password (at least 6 characters)<input name="pw" minlength="6" maxlength="40" autocomplete="off" autocapitalize="off" value=""></label>
-    <p class="muted small">Use a different password from Splitwiser’s. Changing it doesn’t remove people already in.</p><p class="err" id="perr"></p><button class="btn primary wide">Save</button></form>`);
+  const sh = openSheet(`<h2>Group password</h2><form id="pf" class="form"><label>New group password (at least 8 characters)<input name="pw" minlength="8" maxlength="40" autocomplete="off" autocapitalize="off" value=""></label>
+    <p class="muted small">Everyone types this with their name. Changing it doesn’t remove people already in.</p><p class="err" id="perr"></p><button class="btn primary wide">Save</button></form>`);
   const f = sh.querySelector('#pf');
   f.onsubmit = async ev => {
-    ev.preventDefault(); const pw = f.pw.value.trim(); if (pw.length < 6) { sh.querySelector('#perr').textContent = 'At least 6 characters.'; return; }
+    ev.preventDefault(); const pw = f.pw.value.trim(); if (pw.length < 8) { sh.querySelector('#perr').textContent = 'At least 8 characters, so it’s hard to guess.'; return; }
     try {
       await S.store.setWiseNow(S.tripId, 'key', { pw });
-      if (!S.access) await S.store.setWiseNow(S.tripId, 'access', { guestUids: [], guests: [], max: 12 });
-      closeSheet(); toast('Guest password saved');
+      closeSheet(); toast('Group password saved');
     } catch (x) { sh.querySelector('#perr').textContent = 'Couldn’t save. You need signal.'; }
   };
 }
@@ -1045,10 +1059,12 @@ const EXTRAS = ['meet', 'meetTime', 'bring', 'notes', 'localAddress'];
 // Everyone a ticket can be for: guests, organisers and Splitwiser members (organisers see these lists).
 function tripPeople() {
   const m = new Map();
-  for (const g of S.access?.guests || []) m.set(g.uid, g.name);
+  for (const g of S.guests) m.set(g.uid, rosterName(g.id) || g.name);
   for (const a of S.admins) if (!m.has(a.id)) m.set(a.id, a.name);
   for (const x of S.swTrip?.members || []) if (x.uid && !m.has(x.uid)) m.set(x.uid, x.name);
   if (!m.has(S.uid)) m.set(S.uid, myDisplayName() + ' (me)');
+  // Someone who uses Splitwiser and also joined by name has two sign-ins: tell them apart.
+  const n = {}; for (const v of m.values()) n[v] = (n[v] || 0) + 1; for (const [u, v] of m) if (n[v] > 1 && !S.guests.some(g => g.uid === u)) m.set(u, v + ' (Splitwiser phone)');
   return [...m].map(([uid, name]) => ({ uid, name }));
 }
 function label(kind, f) {
@@ -1238,34 +1254,25 @@ document.addEventListener('click', async ev => {
   else if (a === 'add') editSheet(null, b.dataset.day);
   else if (a === 'edit') editSheet(b.dataset.id);
   else if (a === 'ics') { const c = ctx(); download((S.pub?.name || 'trip').replace(/[^\w -]+/g, '').trim().slice(0, 40) + ' plan.ics', icsFor(S.plan, days(), c.tz, S.pub?.name), 'text/calendar'); }
-  else if (a === 'leave') { if (confirm('Leave this trip on this phone? You’ll need the invite link and password to come back.')) { await S.store.cancelGuest(t); lostAccess(t); } }
+  else if (a === 'leave') { if (confirm('Leave this trip on this phone? You’ll need the link, your name and the group password to come back.')) { await S.store.leaveSeat(t); lostAccess(t); } }
   else if (a === 'showpw') { S.showPw = !S.showPw; render(true); }
   else if (a === 'setpw') pwSheet();
   else if (a === 'copy') { try { await navigator.clipboard.writeText(inviteLink()); toast('Invite link copied'); } catch (x) { toast(inviteLink()); } }
   else if (a === 'share') {
-    const text = `You’re invited to see our trip plan for “${S.pub?.name || 'our trip'}” on Trip Wise. I’ll tell you the password separately.`;
+    const text = `You’re invited to see our trip plan for “${S.pub?.name || 'our trip'}” on Trip Wise. Type your name the way I gave it to you. I’ll send the group password separately.`;
     if (navigator.share) navigator.share({ title: 'Trip Wise', text, url: inviteLink() }).catch(() => { }); else { try { await navigator.clipboard.writeText(text + ' ' + inviteLink()); toast('Invite copied'); } catch (x) { } }
   }
-  else if (a === 'max') { const acc = S.access || { guestUids: [], guests: [], max: 12 }; const m = Math.max(Math.max(1, acc.guestUids.length), Math.min(50, acc.max + +b.dataset.d)); S.store.setWise(t, 'access', { ...acc, max: m }, false); }
-  else if (a === 'approve') {
-    const g = S.guests.find(x => x.id === b.dataset.u); const acc = S.access || { guestUids: [], guests: [], max: 12 };
-    if (!g) return; if (acc.guestUids.length >= acc.max) { toast(`The guest limit is ${acc.max}. Raise it first.`); return; }
-    try { await S.store.setWiseNow(t, 'access', { max: acc.max, guestUids: [...new Set([...acc.guestUids, g.id])], guests: [...acc.guests.filter(x => x.uid !== g.id), { uid: g.id, name: g.name }] }); S.store.setGuest(t, g.id, 'approved'); toast(`${g.name} can now see the plan`); }
-    catch (x) { toast('Couldn’t let them in. You need signal.'); }
-  }
-  else if (a === 'decline') S.store.setGuest(t, b.dataset.u, 'declined');
-  else if (a === 'rmguest') {
-    if (!confirm(`Remove ${b.dataset.n}? Their phone will lose the plan.`)) return;
-    const acc = S.access; const u = b.dataset.u;
-    S.store.setWise(t, 'access', { max: acc.max, guestUids: acc.guestUids.filter(x => x !== u), guests: acc.guests.filter(x => x.uid !== u) }, false);
-    if (S.admins.some(x => x.id === u)) S.store.delAdmin(t, u); S.store.delGuest(t, u); toast('Removed');
+  else if (a === 'reseat') {
+    const g = S.guests.find(x => x.id === b.dataset.k); if (!g) return;
+    if (!confirm(`Reset ${b.dataset.n}? The phone using this name now will lose the plan. They can join again with the link. If a ticket was only for them, choose them again on that ticket.`)) return;
+    try { await S.store.freeSeat(t, g.id, g.uid); toast(`${b.dataset.n} can join again`); } catch (x) { toast('Couldn’t reset. You need signal.'); }
   }
   else if (a === 'mkadmin') { if (confirm(`Make ${b.dataset.n} an organiser? They’ll be able to change the plan (but not see Splitwiser spending).`)) { S.store.setAdmin(t, b.dataset.u, b.dataset.n.slice(0, 40)); toast(`${b.dataset.n} is now an organiser`); } }
   else if (a === 'unadmin') { const self = b.dataset.u === S.uid; if (confirm(self ? 'Step down as organiser? You’ll still see the plan.' : 'Remove as organiser? They’ll still see the plan.')) S.store.delAdmin(t, b.dataset.u); }
   else if (a === 'unlink') { if (confirm('Unlink that phone? It will stop being an organiser.')) S.store.delLinked(t, b.dataset.u); }
   else if (a === 'sync') { S.syncNote = 'Checking…'; render(true); await runSync(); render(true); }
   else if (a === 'wipe') {
-    if (!confirm('Delete the whole Trip Wise plan, guest list and settings for this trip? Splitwiser isn’t affected. This can’t be undone.')) return;
+    if (!confirm('Delete the whole Trip Wise plan, group password and settings for this trip? Everyone will need to join again. Splitwiser isn’t affected. This can’t be undone.')) return;
     const id = t; const seen = S.seen; stopTrip(); await S.store.wipe(id, S.plan, S.guests, S.admins, S.linked.filter(l => l.id !== S.uid), seen); setupDone[id] = false; dropTrip(id); S.view = 'home'; S.tripId = null; resetTrip(); render(); toast('Trip Wise data deleted');
   }
 });
@@ -1298,11 +1305,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 async function start() {
   if (window.top !== window.self) { document.body.innerHTML = ''; return; } // never run inside another site
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
-  try { S.store = await firebaseStore(firebaseConfig); S.uid = S.store.uid; }
+  try { S.store = window.__TW_STORE || await firebaseStore(firebaseConfig); S.uid = S.store.uid; }
   catch (e) { console.error(e); $('#main').innerHTML = '<div class="pad"><p class="big">Can’t connect.</p><p>Check your internet and open Trip Wise again.</p></div>'; return; }
   try { S.saved = new Set((await idb.keys()).map(String)); } catch (e) { }
   addEventListener('online', () => { if (S.view === 'trip') scheduleFiles(); });
-  watchPending();
+  dropPending();
   const p = new URLSearchParams(location.search); const j = idOf(p.get('join'));
   if (j) {
     history.replaceState(null, '', location.pathname);

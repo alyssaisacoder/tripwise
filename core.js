@@ -84,7 +84,25 @@ export function eventsOn(entries, day) {
     if (Array.isArray(e.skip) && e.skip.includes(day)) continue;
     if (e.date === day || (rep && day > e.date && day <= e.until)) out.push(ev(e, ''));
   }
-  return out.sort((a, b) => (toMin(a.time) ?? -1) - (toMin(b.time) ?? -1) || order(a) - order(b) || a.title.localeCompare(b.title));
+  return placeUntimed(out.sort((a, b) => (toMin(a.time) ?? -1) - (toMin(b.time) ?? -1) || order(a) - order(b) || a.title.localeCompare(b.title)));
+}
+// Things with no set time normally come first. But if they happen where a flight or train arrives that day
+// (e.g. the trip from Narita Airport, after landing at Narita), they go after that leg instead.
+const PLAIN = /^(airport|station|terminal|international|hotel|city|park|train|from|with|line|north|south|east|west|central|building|district|road|street)$/;
+const placeWords = v => new Set(String(v || '').toLowerCase().split(/[^a-zÀ-￿]+/).filter(w => w.length > 3 && !PLAIN.test(w)));
+function placeUntimed(list) {
+  const legs = list.filter(x => toMin(x.time) != null && (x.kind === 'transport' || (x.kind === 'flight' && x.sub !== 'arr')));
+  if (!legs.length) return list;
+  const res = list.slice();
+  for (const x of list) {
+    if (x.time || x.meetTime || !['transport', 'activity', 'meal', 'free'].includes(x.kind)) continue;
+    const mine = placeWords(x.kind === 'transport' ? x.from : [x.place, x.address, x.title].join(' '));
+    const leg = legs.filter(l => { const a = placeWords(l.to), b = placeWords(l.from); return [...a].some(w => mine.has(w) && !b.has(w)); }).pop();
+    if (!leg) continue;
+    const moved = { ...x, after: leg.kind === 'flight' ? 'After you land' : 'After you arrive' };
+    res.splice(res.indexOf(x), 1); let i = res.indexOf(leg) + 1; while (res[i]?.after) i++; res.splice(i, 0, moved);
+  }
+  return res;
 }
 const ORDER = { note: 0, wake: 1, meal: 2, meet: 3, transport: 4, flight: 4, activity: 5, free: 6, hotel: 7 };
 const order = x => ORDER[x.kind] ?? 9;
@@ -97,6 +115,50 @@ export function hotelOn(entries, day) {
   const hs = (entries || []).filter(e => e && !e.hidden && e.kind === 'hotel' && isDate(e.date));
   return hs.find(h => h.date <= day && (isDate(h.until) ? day < h.until : day === h.date)) || null;
 }
+// What people actually do that day, in time order. Hotels aren't timed plans: they have their own fixed spot (see stayInfo).
+export const planOn = (entries, day) => eventsOn(entries, day).filter(x => x.kind !== 'hotel');
+// The night we're in. After midnight and before 5 am it's still last night's hotel.
+export function nightOf(entries, now) { const y = addDays(now.date, -1); return now.min < 300 && hotelOn(entries, y) ? y : now.date; }
+// "Includes breakfast" is kept as a line in the hotel's notes.
+const BF_LINE = /^\s*(includes breakfast|breakfast (is )?included)\s*[.!]?\s*$/i;
+export function hasBreakfast(h) {
+  return String(h?.notes || '').split(/[\n.;]/).some(l => /breakfast/i.test(l) && !/\b(no|not|without|excl\w*|extra|none|isn.?t)\b/i.test(l) && /\b(incl\w*|with|free|for \d)\b/i.test(l));
+}
+export const hotelNotes = h => String(h?.notes || '').split('\n').filter(l => !BF_LINE.test(l)).join('\n').trim();
+export function withBreakfast(notes, on) { const rest = hotelNotes({ notes }); return on ? ['Includes breakfast', rest].filter(Boolean).join('\n') : rest; }
+// How a trip leg is named in a sentence: "your 9:40 am flight", "your 7:24 pm train".
+const legName = (x, t) => `your ${t12(t)} ${x.kind === 'flight' ? 'flight' : /\b(train|shinkansen|express|[GDCKZT]\d{2,5})\b/i.test(x.title) ? 'train' : /\b(bus|coach|shuttle)\b/i.test(x.title) ? 'bus' : 'trip'}`;
+// Check-in: normally "from 3:00 pm", but if we only reach the city after that, "after you land at 11:20 pm".
+export function checkInInfo(entries, h) {
+  const at = toMin(h.time) ?? -1; const near = [h.city, h.address, h.title].join(' ').toLowerCase(); const arr = [];
+  for (const e of entries || []) {
+    if (!e || e.hidden || !isDate(e.date)) continue;
+    if (e.kind === 'flight' && isTime(e.arrTime)) { const n = diffDays(h.date, isDate(e.arrDate) ? e.arrDate : e.date); const m = toMin(e.arrTime); if (n === 0 || (n === 1 && m < 360)) arr.push({ m: m + n * 1440, t: e.arrTime, w: 'land' }); }
+    if (e.kind === 'transport' && e.date === h.date && isTime(e.endTime) && e.to) { const w = e.to.toLowerCase().split(/[^a-zÀ-￿]+/).find(x => x.length > 3 && near.includes(x)); if (w) arr.push({ m: toMin(e.endTime), t: e.endTime, w: 'arrive' }); }
+  }
+  const last = arr.sort((a, b) => a.m - b.m).pop();
+  if (last && last.m > at) return { min: last.m, text: `after you ${last.w} at ${t12(last.t)}` };
+  return { min: at < 0 ? null : at, text: isTime(h.time) ? `from ${t12(h.time)}` : '' };
+}
+// Check-out: before the hotel's limit, or before that day's flight or train if it leaves earlier.
+export function checkOutInfo(entries, h) {
+  if (!isDate(h.until)) return null;
+  const lim = toMin(h.endTime); const t = x => toMin(x.meetTime) ?? toMin(x.time);
+  const leg = eventsOn(entries, h.until).filter(x => (x.kind === 'transport' || (x.kind === 'flight' && x.sub !== 'arr')) && toMin(x.time) != null).sort((a, b) => t(a) - t(b))[0];
+  if (leg && (lim == null ? leg.kind === 'flight' : t(leg) < lim)) return { min: t(leg), early: true, text: `before ${legName(leg, leg.time)}`, limit: h.endTime ? `The hotel’s latest is ${t12(h.endTime)}` : '' };
+  return { min: lim, early: false, text: isTime(h.endTime) ? `before ${t12(h.endTime)}` : '', limit: '' };
+}
+// The short lines under a hotel for one night: check-in, breakfast and check-out.
+export function stayInfo(entries, h, night, today = '') {
+  const day = d => { const n = today ? diffDays(today, d) : null; return n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'on ' + dShort(d); };
+  const out = []; const j = (...a) => a.filter(Boolean).join(' ');
+  if (night === h.date && (!today || today <= night)) { const i = checkInInfo(entries, h); if (i.text) out.push({ k: 'in', text: j('Check in', i.text) }); }
+  if (hasBreakfast(h)) out.push({ k: 'bf', text: 'Includes breakfast' });
+  const o = checkOutInfo(entries, h);
+  if (o && addDays(night, 1) === h.until) out.push({ k: 'out', text: j('Check out', today ? day(h.until) : 'the next day', o.text), limit: o.limit });
+  else if (o) out.push({ k: 'until', text: 'Staying until ' + dShort(h.until) });
+  return out;
+}
 export function tripDays(entries, start, end) {
   const ds = new Set();
   for (const e of entries || []) { if (!e || e.hidden || !isDate(e.date)) continue; ds.add(e.date); if (isDate(e.until)) ds.add(e.until); if (isDate(e.arrDate)) ds.add(e.arrDate); }
@@ -106,10 +168,10 @@ export function tripDays(entries, start, end) {
   const out = []; for (let d = a; d <= b && out.length < 120; d = addDays(d, 1)) out.push(d); return out;
 }
 // Everything from now onwards (current day after `min`, then later days).
-export function upcoming(entries, now, days, filter = () => true, limit = 3) {
+export function upcoming(entries, now, days, filter = () => true, limit = 3, hotels = false) {
   const out = []; const last = days.length ? days[days.length - 1] : now.date;
   for (let d = now.date; d <= last && out.length < limit; d = addDays(d, 1)) {
-    for (const x of eventsOn(entries, d)) {
+    for (const x of hotels ? eventsOn(entries, d) : planOn(entries, d)) {
       if (!filter(x)) continue;
       if (d === now.date) { const m = toMin(x.meetTime) ?? toMin(x.time); if (m == null || m < now.min) continue; }
       out.push({ ...x, day: d }); if (out.length >= limit) break;
@@ -120,7 +182,7 @@ export function upcoming(entries, now, days, filter = () => true, limit = 3) {
 // Something happening right now (started, and its end time hasn't passed).
 // Outings with no end time count as "now" until the next plan that day starts (up to 10 hours).
 export function happeningNow(entries, now) {
-  const evs = eventsOn(entries, now.date);
+  const evs = planOn(entries, now.date);
   return evs.filter((x, i) => {
     const a = toMin(x.time); if (a == null || a > now.min) return false;
     let b = toMin(x.endTime);
@@ -223,7 +285,7 @@ export function describe(x) {
   // One plain sentence about an event, e.g. "Disney Sea at 9:00 am, at Maihama. Meet at the lobby at 8:30 am."
   let s = x.title;
   if (x.kind === 'transport' && (x.from || x.to) && !/→/.test(s)) { const tl = s.toLowerCase(); if (x.from && !tl.includes(x.from.toLowerCase())) s += ` from ${x.from}`; if (x.to && !tl.includes(x.to.toLowerCase())) s += ` to ${x.to}`; }
-  if (x.time) s += ` at ${t12(x.time)}`; if (x.endTime) s += ` until ${t12(x.endTime)}`;
+  if (x.time) s += ` at ${t12(x.time)}`; if (x.endTime) s += `${x.kind === 'transport' ? ', arriving at' : ' until'} ${t12(x.endTime)}`;
   const w = where(x); if (w && !s.toLowerCase().includes(w.toLowerCase())) s += `, at ${w}`;
   s += '.';
   if (x.meet || x.meetTime) s += ` Meet${x.meet ? ' at ' + x.meet : ''}${x.meetTime ? ' at ' + t12(x.meetTime) : ''}.`;
@@ -239,7 +301,7 @@ export function answer(question, ctx) {
   const today = ctx.now.date; const org = ctx.info?.orgName || 'the organiser';
   const day = parseDay(s, ctx);
   const R = (intent, head, extra = {}) => { const r = { intent, head, cards: [], hotel: null, help: false, ...extra }; r.speak = [r.head, ...(r.say || [])].join(' '); return r; };
-  const on = (d, f) => eventsOn(ctx.entries, d).filter(f).map(x => ({ ...x, day: d }));
+  const on = (d, f, hotels) => (hotels ? eventsOn : planOn)(ctx.entries, d).filter(f).map(x => ({ ...x, day: d }));
   // If no day is named: today if it's still coming up today, otherwise the next day that has one.
   const autoDay = f => {
     const left = on(today, f).filter(x => (toMin(x.meetTime) ?? toMin(x.time) ?? 0) >= ctx.now.min);
@@ -258,15 +320,15 @@ export function answer(question, ctx) {
     const mineF = x => (x.e?.files || []).some(f => !ctx.canFile || ctx.canFile(f));
     const isTravel = has('transport') || has('flight');
     const f = x => mineF(x) && x.sub !== 'arr' && x.sub !== 'out' && (!isTravel || x.kind === 'transport' || x.kind === 'flight');
-    let ts = day ? on(day, f) : upcoming(ctx.entries, ctx.now, days, f, titles.length ? 30 : 4);
+    let ts = day ? on(day, f, true) : upcoming(ctx.entries, ctx.now, days, f, titles.length ? 30 : 4, true);
     if (titles.length) { const t2 = ts.filter(x => titles.some(e => e.id === x.id)); ts = t2.length ? t2 : ts.slice(0, 4); }
-    if (!ts.length && !day) { const all = []; for (const d of days) all.push(...on(d, f)); ts = all.slice(-2); }
+    if (!ts.length && !day) { const all = []; for (const d of days) all.push(...on(d, f, true)); ts = all.slice(-2); }
     if (!ts.length) return R('ticket', `No tickets have been added for you ${day ? dayWords(day, today) : 'yet'}. Please ask ${org}.`);
     const x = ts[0];
     return R('ticket', `Your ticket for ${x.title} ${dayWords(x.day, today)}${x.time ? ' at ' + t12(x.time) : ''}. Tap “Show ticket” below. It opens without internet.`, { cards: ts.slice(0, 3) });
   }
   if (has('help')) {
-    const h = hotelOn(ctx.entries, day || today) || hotelOn(ctx.entries, addDays(today, -1));
+    const h = hotelOn(ctx.entries, day || nightOf(ctx.entries, ctx.now)) || hotelOn(ctx.entries, addDays(today, -1));
     return R('help', h ? `Don't worry. Your hotel is ${h.title}. Show it to a taxi driver, or copy the name and address into a taxi app.` : `Don't worry. The emergency numbers are below.`, { help: true, hotel: h });
   }
   if (has('timenow')) {
@@ -300,6 +362,8 @@ export function answer(question, ctx) {
     const nm = which || 'meal';
     if (!ms.length) {
       const any = on(d, x => x.kind === 'meal');
+      const bh = which === 'breakfast' ? hotelOn(ctx.entries, addDays(d, -1)) : null;
+      if (bh && hasBreakfast(bh)) return R('meal', `Breakfast ${dayWords(d, today)} is included at ${bh.title}. No time has been set, so ask the hotel what time it starts.`, { hotel: bh });
       return R('meal', `No ${which ? which + ' time' : 'meals'} added ${day || any.length ? 'for ' + dayWords(d, today) : 'yet'}. Please ask ${org}.`, { cards: any.slice(0, 3) });
     }
     if (ms.length === 1 || which) return R('meal', `${cap(which ? nm : ms[0].title)} ${dayWords(d, today)}: ${describe(ms[0])}`, { cards: ms });
@@ -312,8 +376,8 @@ export function answer(question, ctx) {
     const h = out ? (hs.find(x => x.until === ref) || (day ? null : hs.find(x => x.until && x.until >= ref)))
       : (hs.find(x => x.date === ref) || (day ? null : hs.find(x => x.date >= ref)));
     if (!h) return R('hotel', `No hotel ${out ? 'check-out' : 'check-in'} ${day ? dayWords(day, today) : 'coming up'}.`, { hotel: hotelOn(ctx.entries, ref) });
-    const d = out ? h.until : h.date, tm = out ? h.endTime : h.time;
-    return R('hotel', `${out ? 'Check out of' : 'Check in to'} ${h.title} ${dayWords(d, today)}${tm ? ` ${out ? 'by' : 'from'} ${t12(tm)}` : ''}.`, { hotel: h, cards: on(d, x => x.id === h.id) });
+    const d = out ? h.until : h.date, i = out ? checkOutInfo(ctx.entries, h) : checkInInfo(ctx.entries, h);
+    return R('hotel', `${out ? 'Check out of' : 'Check in to'} ${h.title} ${dayWords(d, today)}${i.text ? ' ' + i.text : ''}.${i.limit ? ' ' + i.limit + '.' : ''}`, { hotel: h, night: out ? addDays(h.until, -1) : h.date });
   }
   if (has('flight')) {
     let fl = day ? on(day, x => x.kind === 'flight') : upcoming(ctx.entries, ctx.now, days, x => x.kind === 'flight', titles.length ? 20 : 2);
@@ -349,16 +413,19 @@ export function answer(question, ctx) {
     return R('transport', `${cap(dayWords(x.day, today))}: ${describe(x)}`, { cards: tr, say: tr.slice(1).map(describe) });
   }
   if (has('hotel')) {
-    let d = day || today;
-    // Late at night before a check-out the "hotel tonight" is still today's.
+    // After midnight, "tonight" is still the hotel we're sleeping in now.
+    const d = day && day !== today ? day : nightOf(ctx.entries, ctx.now);
     const h = hotelOn(ctx.entries, d);
     if (!h) return R('hotel', `No hotel is listed for the night of ${dShort(d)}. Please ask ${org}.`);
-    const n = diffDays(today, d);
+    const n = diffDays(nightOf(ctx.entries, ctx.now), d);
     const when = n === 0 ? 'Tonight' : n === 1 ? 'Tomorrow night' : `On the night of ${dShort(d)}`;
-    return R('hotel', `${when} we stay at ${h.title}.${h.address ? ' Address: ' + h.address + '.' : ''}`, { hotel: h });
+    const si = stayInfo(ctx.entries, h, d, today).filter(l => l.k !== 'until');
+    return R('hotel', `${when} we stay at ${h.title}.${si.map(l => ' ' + (l.k === 'bf' ? 'Breakfast is included' : l.text) + '.').join('')}`, { hotel: h, night: d, say: h.address ? ['Address: ' + h.address + '.'] : [] });
   }
   // From here on, a named place/activity wins over generic words like "leave" or "plan".
   const titleAns = () => {
+    const ht = titles.every(e => e.kind === 'hotel') && titles.slice().sort((a, b) => a.date.localeCompare(b.date)).find(e => (e.until || e.date) >= today);
+    if (ht) { const i = checkInInfo(ctx.entries, ht), o = checkOutInfo(ctx.entries, ht); return R('hotel', `We stay at ${ht.title} from ${dShort(ht.date)}${isDate(ht.until) ? ' to ' + dShort(ht.until) : ''}.${i.text ? ' Check in ' + i.text + '.' : ''}${o?.text ? ' Check out ' + o.text + '.' : ''}`, { hotel: ht, night: ht.date }); }
     const xs = []; for (const e of titles) for (const d of days) for (const x of eventsOn([e], d)) xs.push({ ...x, day: d });
     xs.sort((a, b) => (a.day + (a.time || '')).localeCompare(b.day + (b.time || '')));
     const pick = day ? xs.filter(x => x.day === day) : (xs.filter(x => x.day > today || (x.day === today && (toMin(x.time) ?? 1440) >= ctx.now.min)).length ? xs.filter(x => x.day > today || (x.day === today && (toMin(x.time) ?? 1440) >= ctx.now.min)) : xs);
@@ -430,7 +497,9 @@ export function icsFor(entries, days, tz, tripName) {
   const esc = v => String(v || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, '\\n');
   const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Trip Wise//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:' + esc(tripName || 'Trip')];
   const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
-  for (const d of days) for (const x of eventsOn(entries, d)) {
+  // Hotels: only a check-out reminder, and only when the hotel's time is what matters (not a flight that leaves before it).
+  const cal = d => eventsOn(entries, d).filter(x => x.kind !== 'hotel' || (x.sub === 'out' && !checkOutInfo(entries, x.e)?.early));
+  for (const d of days) for (const x of cal(d)) {
     const tm = x.time; if (!isTime(tm)) continue;
     const st = d.replace(/-/g, '') + 'T' + tm.replace(':', '') + '00';
     let en = isTime(x.endTime) && x.endTime > tm ? d.replace(/-/g, '') + 'T' + x.endTime.replace(':', '') + '00' : null;

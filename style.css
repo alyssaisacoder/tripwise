@@ -5,7 +5,7 @@
 --teal:#0d5c63;--tealsoft:light-dark(#e3f0ef,#16302f);--amber:#f2a516;--ambersoft:light-dark(#fff3d6,#3a2d10);
 --neg:light-dark(#b3261e,#ff8a80);--navh:72px;--sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px)}
 html{font-size:18px;-webkit-text-size-adjust:100%;text-size-adjust:100%;overscroll-behavior:none;height:100%}
-html[data-fs="2"]{font-size:21px}html[data-fs="3"]{font-size:24px}
+html[data-fs="-1"]{font-size:14.5px}html[data-fs="0"]{font-size:16px}html[data-fs="2"]{font-size:21px}html[data-fs="3"]{font-size:24px}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 "Atkinson Hyperlegible",system-ui,-apple-system,sans-serif;overflow-x:clip;
   padding-bottom:calc(var(--navh) + var(--sb) + 24px);-webkit-tap-highlight-color:transparent}
@@ -108,7 +108,7 @@ button.ev{cursor:pointer}
 @media (prefers-color-scheme:dark){.day.istoday h2{color:#6fd0c8}}
 .day.isold{opacity:.7}
 .dn{display:inline-block;font-size:.8rem;background:var(--teal);color:#fff;border-radius:8px;padding:2px 8px;vertical-align:middle;margin-right:4px}
-.night{margin:10px 0 0;color:var(--mute)}
+.night{margin:10px 0 0;background:var(--tealsoft);border-radius:16px;padding:12px 14px}.night>b{display:block}
 /* ask */
 .askf{margin-top:18px}
 .askrow{display:flex;gap:8px}
@@ -289,3 +289,26 @@ html,body{overflow-x:clip}
 .iconbtn{font-size:min(.95rem,4.2vw);min-width:44px;padding:0 10px}
 /* the ticket's Close button: dark, never squeezed, always easy to find */
 #big .tvbar .btn{flex:none;background:#111;color:#fff;border-color:#111;min-height:48px;font-weight:700}
+/* hotel: check-in, breakfast and check-out lines */
+.stay{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px}
+.stay li{display:flex;gap:8px;align-items:flex-start}.stay li>span:last-child{flex:1}
+.stay small{display:block;color:var(--mute);font-size:.85rem}
+.hotel .tix,.night .tix{margin-top:8px}
+.leaving{display:flex;gap:12px;align-items:flex-start;margin-top:16px;background:var(--ambersoft);border:2px solid var(--amber);border-radius:16px;padding:12px 14px}
+.leaving>span{font-size:1.4rem;line-height:1.2}.leaving div{display:grid;gap:2px;flex:1}.leaving div span{font-size:.95rem}
+.bfcheck{grid-column:1/-1!important}
+/* text size picker */
+.sizes{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.sizes button{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;min-height:72px;padding:8px 2px;border:2px solid var(--line);background:var(--card);border-radius:12px;cursor:pointer}
+.sizes button b{line-height:1.2}.sizes button span{font-size:clamp(11.5px,3.2vw,14px);font-weight:700}
+.sizes button.on{background:var(--teal);border-color:var(--teal);color:#fff}
+/* the two smaller sizes are also tighter, so more fits on the screen (buttons stay easy to tap) */
+html:is([data-fs="-1"],[data-fs="0"]) :is(.ev,.hotel,.night,.nextbox,.nowbox,.notice,.peek){padding:10px 12px;border-width:1px;border-radius:14px}
+html:is([data-fs="-1"],[data-fs="0"]) :is(.tophotel,.nextbox,.nowbox){border-width:2px}
+html:is([data-fs="-1"],[data-fs="0"]) .bigev{padding:0;border:0}
+html:is([data-fs="-1"],[data-fs="0"]) .bigev .evt b{font-size:1.7rem}
+html:is([data-fs="-1"],[data-fs="0"]) .evs{gap:8px}
+html:is([data-fs="-1"],[data-fs="0"]) h2{margin-top:22px}
+html:is([data-fs="-1"],[data-fs="0"]) .btn{min-height:44px;padding-top:6px;padding-bottom:6px}
+html:is([data-fs="-1"],[data-fs="0"]) .askbig{padding:10px 14px;margin-top:14px}
+html[data-fs="-1"] :is(.lbl,.small,.dtag,.swtag,.nowtag,.pill,.dn,.tixbtn small){font-size:12px}

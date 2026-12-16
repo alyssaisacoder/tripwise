@@ -785,7 +785,7 @@ export const PLAN_EXAMPLES = ['Change breakfast tomorrow from 10am to 9am', 'Pus
 const KW = {
   KR: /\b(korea|seoul|jeju|seogwipo|busan|incheon|gimpo|gangnam|myeongdong|hongdae|insadong|andeok|aewol|hallasan|gyeongju|daegu|jeonju|sokcho)\b|[가-힯]/i,
   JP: /\b(japan|tokyo|chiba|osaka|kyoto|narita|haneda|ikebukuro|akasaka|shibuya|shinjuku|ginza|asakusa|ueno|karuizawa|makuhari|maihama|disneysea|hokkaido|sapporo|fukuoka|okinawa|nagoya|yokohama|nara|hakone|kobe|hiroshima|kanazawa|nikko|kamakura)\b|[぀-ヿ]/i,
-  CN: /\b(china|shanghai|beijing|shenyang|hangzhou|guangzhou|shenzhen|chengdu|chongqing|xi'?an|harbin|nanjing|suzhou|wuhan|kunming|guilin|hongqiao|pudong|dalian|qingdao|xiamen|zhangjiajie|changsha|tianjin|lhasa|sanya|hainan)\b|上海|北京|沈阳|杭州|广州|深圳|成都|重庆|西安|哈尔滨|南京|苏州|虹桥|浦东/i
+  CN: /\b(china|shanghai|beijing|shenyang|hangzhou|guangzhou|shenzhen|chengdu|chongqing|xi'?an|harbin|nanjing|suzhou|wuhan|kunming|guilin|hongqiao|pudong|dalian|qingdao|xiamen|zhangjiajie|changsha|tianjin|lhasa|sanya|hainan|meizhou|meixian|chaozhou|chaoshan|shantou|quanzhou|fujian|guangdong)\b|上海|北京|沈阳|杭州|广州|深圳|成都|重庆|西安|哈尔滨|南京|苏州|虹桥|浦东/i
 };
 const TZ_C = { 'Asia/Tokyo': 'JP', 'Asia/Seoul': 'KR', 'Asia/Shanghai': 'CN', 'Asia/Chongqing': 'CN', 'Asia/Harbin': 'CN', 'Asia/Urumqi': 'CN' };
 // Which country a place is in, from its name/address, the trip's countries and the trip's time zone.
@@ -803,7 +803,8 @@ export function tripCountries(entries, saved, tz) {
   if (!set.size && TZ_C[tz]) set.add(TZ_C[tz]);
   return [...set];
 }
-// Map apps that work best in each country: Amap in mainland China, Naver/Kakao in Korea, Google elsewhere.
+// Google Maps first everywhere except mainland China, where it isn't reliable (Amap first there).
+// Korea also gets Naver and Kakao: Google finds places there but has no driving or walking directions yet (checked Dec 2026).
 export function mapLinks(query, country) {
   const q = encodeURIComponent(String(query || '').trim().slice(0, 200));
   const g = { name: 'Google Maps', url: `https://www.google.com/maps/search/?api=1&query=${q}` };
@@ -811,7 +812,7 @@ export function mapLinks(query, country) {
   const naver = { name: 'Naver Map', url: `https://map.naver.com/p/search/${q}` };
   const kakao = { name: 'Kakao Map', url: `https://map.kakao.com/link/search/${q}` };
   if (country === 'CN') return [amap, g];
-  if (country === 'KR') return [naver, kakao, g];
+  if (country === 'KR') return [g, naver, kakao];
   return [g];
 }
 // What to search for in a map app for one plan item (local-language address first, as taxi drivers and local maps prefer it).
@@ -831,16 +832,54 @@ export const EMERGENCY = {
 
 // What to look up on the map for one plan item: the main place, and the starting station/airport for trips.
 const isGeneric = p => /\b(lobby|reception|room|front desk|floor|\d+\s*f\b|hotel restaurant|hotel cafe|hotel café|breakfast room|our hotel|the hotel|hotel)\b/i.test(p) && p.split(/\s+/).length <= 4;
-function stationQ(v, kind) {
-  if (!v) return null; const t = String(v).trim();
-  if (kind === 'flight') { const code = (t.match(/\(([A-Z]{3})\)/) || [])[1]; const name = t.replace(/\([A-Z]{3}\)/, '').trim(); return /airport|机场|空港|공항/i.test(name) ? name : `${name || code} airport`; }
-  return /station|airport|port|terminal|pier|站|駅|역/i.test(t) ? t : `${t} station`;
+const RAIL = /\b(train|shinkansen|express|rail|line|metro|subway|[GDCKZT]\d{2,5})\b/i;
+function stopQ(v, e) {
+  const t = String(v || '').trim(); if (!t) return '';
+  if (e.kind === 'flight') { const code = (t.match(/\(([A-Z]{3})\)/) || [])[1]; const name = t.replace(/\([A-Z]{3}\)/, '').trim(); return /airport|机场|機場|空港|공항/i.test(name) ? name : `${name || code} Airport`; }
+  if (/station|airport|port|terminal|pier|hotel|站|駅|역/i.test(t) || !RAIL.test(e.title)) return t;
+  return `${t} Station`;
 }
-export function geoQueries(e) {
-  if (!e) return {};
-  if (e.kind === 'hotel') { const q = e.localAddress || e.address || [e.title, e.city].filter(Boolean).join(' '); return { main: q || null }; }
-  if (e.kind === 'transport' || e.kind === 'flight') return { from: stationQ(e.from, e.kind), main: stationQ(e.to, e.kind) };
-  const addr = e.localAddress || e.address; if (addr) return { main: addr };
-  if (e.place && !isGeneric(e.place)) return { main: [e.place, e.city].filter(Boolean).join(' ') };
-  return {};
+const tidyPlace = v => String(v || '').replace(/\([^)]*\b(min|mins|minutes?|walk|on foot)\b[^)]*\)/gi, '').replace(/^\s*(near|around|opposite)\s+/i, '').replace(/\s+/g, ' ').trim();
+// What to type into a map for one plan item: 'main' is the place itself (or where a trip ends), 'from' is where a trip starts.
+export function mapQuery(e, which = 'main', country = '') {
+  if (!e) return '';
+  if (e.kind === 'transport' || e.kind === 'flight') return stopQ(which === 'from' ? e.from : e.to, e);
+  if (which === 'from') return '';
+  if (e.kind === 'hotel') {
+    if (country === 'CN') return e.localAddress || [e.title, e.address || e.city].filter(Boolean).join(' ');
+    const name = /\b(airbnb|apartment|guest ?house|homestay|villa)\b/i.test(e.title) && e.address ? '' : e.localAddress || e.title;
+    return [name, e.address || e.city].filter(Boolean).join(', ');
+  }
+  if (e.localAddress) return e.localAddress;
+  const place = e.place && !isGeneric(e.place) ? tidyPlace(e.place) : '';
+  if (place) return [place, /\d/.test(e.address || '') ? e.address : e.city && !place.includes(e.city) ? e.city : ''].filter(Boolean).join(', ');
+  return e.address || '';
+}
+// Which country one stop is in, from its own words ('' if they don't say).
+export function stopCountry(text) { const t = String(text || ''); if (/singapore|changi/i.test(t)) return 'SG'; for (const c of ['KR', 'JP', 'CN']) if (KW[c].test(t)) return c; return ''; }
+// Google Maps directions. No starting point = from where the phone is now.
+export function gDir(to, from = '', { via = [], mode = '' } = {}) {
+  const c = v => encodeURIComponent(String(v).trim().slice(0, 160));
+  return 'https://www.google.com/maps/dir/?api=1' + (from ? '&origin=' + c(from) : '') + '&destination=' + c(to) + (via.length ? '&waypoints=' + via.map(c).join('%7C') : '') + (mode ? '&travelmode=' + mode : '');
+}
+// The same place said two ways: "Tokyo Narita Airport" and "Narita Airport Terminal 1", or a hotel and a trip that starts at it.
+function sameStop(a, b) {
+  const x = a.q.toLowerCase(), y = b.q.toLowerCase(); if (x === y || a.label.toLowerCase() === b.label.toLowerCase()) return true;
+  if (!/airport/.test(x) || !/airport/.test(y)) return false; const w = placeWords(x); return [...placeWords(y)].some(z => w.has(z));
+}
+// A day's stops as Google Maps routes. A flight starts a new route, stops in China and Korea are left out
+// (no Google directions there), and a link holds at most 5 stops (Google's limit on phones).
+export function dayRoutes(stops) {
+  const runs = [[]];
+  for (const s of stops) {
+    if (s.cut) runs.push([]);
+    if (['CN', 'KR'].includes(s.c)) { runs.push([]); continue; }
+    if (s.vague) continue;
+    const r = runs[runs.length - 1], last = r[r.length - 1];
+    if (last && sameStop(last, s)) { if (/terminal/i.test(s.q) && !/terminal/i.test(last.q)) r[r.length - 1] = s; continue; }
+    r.push(s);
+  }
+  const out = [];
+  for (const r of runs) for (let i = 0; i < r.length - 1; i += 4) { const p = r.slice(i, i + 5); out.push({ stops: p.map(x => x.label), url: gDir(p[p.length - 1].q, p[0].q, { via: p.slice(1, -1).map(x => x.q) }) }); }
+  return out;
 }

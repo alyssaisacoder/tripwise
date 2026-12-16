@@ -4,7 +4,7 @@ import { firebaseConfig, SPLITWISER_URL } from './config.js';
 import {
   KINDS, isDate, isTime, addDays, diffDays, nowIn, t12, dShort, dLong, dayTitle, eventsOn, hotelOn, tripDays, upcoming, happeningNow,
   answer, describe, QUICK, icsFor, tzGuess, TZ_PLACE, toMin, planCommand, PLAN_EXAMPLES,
-  countryOf, tripCountries, mapLinks, placeQueries, EMERGENCY, geoQueries,
+  countryOf, tripCountries, mapLinks, placeQueries, EMERGENCY, mapQuery, stopCountry, gDir, dayRoutes,
   planOn, nightOf, stayInfo, checkOutInfo, hasBreakfast, hotelNotes, withBreakfast
 } from './core.js';
 
@@ -27,7 +27,7 @@ const ORG_ROLES = ['owner', 'linked', 'admin'];
 // PDF reader (only used on the organiser's phone when attaching a PDF, to turn its pages into pictures).
 // Loaded from jsDelivr with fingerprint checks, the same pinned copy Splitwiser uses.
 const CDN = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/';
-const LIBS = { leaflet: ['https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js', 'sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH'], pdf: [CDN + 'build/pdf.min.js', 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e'], pdfw: [CDN + 'build/pdf.worker.min.js', 'sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2'] };
+const LIBS = { pdf: [CDN + 'build/pdf.min.js', 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e'], pdfw: [CDN + 'build/pdf.worker.min.js', 'sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2'] };
 function loadScript(lib, globalName) {
   if (window[globalName]) return Promise.resolve(window[globalName]); const [src, sri] = LIBS[lib];
   return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.integrity = sri; s.crossOrigin = 'anonymous'; s.referrerPolicy = 'no-referrer'; s.onload = () => res(window[globalName]); s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); });
@@ -191,7 +191,7 @@ async function firebaseStore(cfg) {
 
 /* ================= opening a trip: who am I here? ================= */
 function stopTrip() { S.unsub.forEach(u => { try { u(); } catch (e) { } }); S.unsub = []; }
-function resetTrip() { S.mapDay = null; S.pinMode = null; MAPFIT = ''; S.planLog = []; S.fileSync = null; S.seen = []; S.pub = null; S.info = null; S.plan = []; S.planLoaded = false; S.guests = []; S.roster = undefined; S.costs = null; S.key = null; S.myGuestName = ''; S.admins = []; S.linked = []; S.swTrip = null; S.swItems = null; S.asks = []; S.syncNote = ''; }
+function resetTrip() { S.mapDay = null; S.planLog = []; S.fileSync = null; S.seen = []; S.pub = null; S.info = null; S.plan = []; S.planLoaded = false; S.guests = []; S.roster = undefined; S.costs = null; S.key = null; S.myGuestName = ''; S.admins = []; S.linked = []; S.swTrip = null; S.swItems = null; S.asks = []; S.syncNote = ''; }
 async function roleFor(id) {
   // 1. Splitwiser creator, the creator's linked phone, or a Splitwiser member (same phone/browser as Splitwiser)?
   try {
@@ -385,8 +385,8 @@ function bigMode(on) {
   if (!on && wakeLock) { wakeLock.release().catch(() => { }); wakeLock = null; }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && document.body.classList.contains('bigopen') && 'wakeLock' in navigator) navigator.wakeLock.request('screen').then(l => { wakeLock = l; }).catch(() => { }); });
-// iPhone ignores "no zoom" in the page settings, so pinch-zoom is stopped here (except on tickets and the map).
-for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => { if (!document.body.classList.contains('bigopen') && !e.target.closest?.('.tripmap')) e.preventDefault(); }, { passive: false });
+// iPhone ignores "no zoom" in the page settings, so pinch-zoom is stopped here (except on tickets).
+for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => { if (!document.body.classList.contains('bigopen')) e.preventDefault(); }, { passive: false });
 // While someone pinches to zoom, the bar with the Close button stays at the top of the screen at its normal size.
 function pinBar(bar) {
   const v = window.visualViewport; if (!v || !bar) return () => { };
@@ -482,7 +482,7 @@ function renderTrip() {
   $('#nav').innerHTML = tabs.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}" aria-current="${S.tab === k ? 'page' : 'false'}">${IC[k === 'people' ? 'people' : k]}<span>${l}</span></button>`).join('');
   const body = { today: viewToday, days: viewDays, ask: viewAsk, map: viewMap, costs: viewCosts, people: viewPeople }[S.tab]();
   $('#main').innerHTML = `<div class="pad">${!S.planLoaded ? '<p class="muted">Loading the plan…</p>' : ''}${body}</div>`;
-  if (S.tab === 'map') { const c = document.querySelector('.daychips .on'); if (c) c.parentElement.scrollLeft = c.offsetLeft - (c.parentElement.clientWidth - c.offsetWidth) / 2; mountMap(); runGeo(); }
+  if (S.tab === 'map') { const c = document.querySelector('.daychips .on'); if (c) c.parentElement.scrollLeft = c.offsetLeft - (c.parentElement.clientWidth - c.offsetWidth) / 2; }
   if (S.tab === 'days' && S.scrollToday) { S.scrollToday = false; document.getElementById('d-' + now().date)?.scrollIntoView({ block: 'start' }); scrollBy(0, -8); }
 }
 
@@ -511,7 +511,7 @@ function evCard(x, o = {}) {
   if (x.meet || x.meetTime) lines.push(`<span class="meet">👋 Meet${x.meet ? ' at ' + esc(x.meet) : ''}${x.meetTime ? ' at <b>' + esc(t12(x.meetTime)) + '</b>' : ''}</span>`);
   if (x.bring) lines.push(`🎒 Bring: ${esc(x.bring)}`);
   if (x.notes) lines.push(`<span class="note">${esc(x.notes)}</span>`);
-  if (e.kind !== 'hotel' && x.sub !== 'arr') { const q = placeQueries(e).slice(-1)[0]; if (q) { const l = mapLinks(q.q, cOf(e))[0]; lines.push(`<a class="maplink" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">🗺️ ${esc(e.kind === 'transport' || e.kind === 'flight' ? q.label : 'Map')} · ${esc(l.name)}</a>`); } }
+  if (e.kind !== 'hotel' && x.sub !== 'arr') { const { q, c } = stopOf(e, 'main'); if (q) { const name = placeQueries(e).slice(-1)[0]?.label || q; lines.push(mapLinks(q, c).slice(0, c === 'KR' ? 2 : 1).map((l, i) => `<a class="maplink" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${i ? '' : '🗺️ ' + esc(name) + ' · '}${esc(l.name)}</a>`).join(' · ')); } }
   const tix = x.sub !== 'arr' && x.sub !== 'out' ? tixBtns(e) : ''; if (tix) lines.push(tix);
   const dayTag = o.showDay && x.day ? `<span class="dtag">${esc(relDay(x.day))}</span>` : '';
   const tag = isOrg() && e.src === 'sw' ? '<span class="swtag">From Splitwiser</span>' : '';
@@ -525,7 +525,7 @@ function evCard(x, o = {}) {
 // Countries in this trip (for picking map apps and emergency numbers).
 const tripC = () => tripCountries(S.plan, S.info?.countries || S.swTrip?.countries, tz());
 const cOf = e => countryOf([e.title, e.place, e.address, e.localAddress, e.city, e.from, e.to].filter(Boolean).join(' '), tripC(), tz());
-const mapA = (q, c, cls = 'btn') => { const ls_ = mapLinks(q, c); return `<a class="${cls}" href="${esc(ls_[0].url)}" target="_blank" rel="noopener noreferrer">🗺️ ${esc(ls_[0].name)}</a>`; };
+const mapA = (q, c, cls = 'btn') => mapLinks(q, c).slice(0, c === 'KR' ? 2 : 1).map(l => `<a class="${cls}" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">🗺️ ${esc(l.name)}</a>`).join('');
 const copyBtn = (text, label = 'Copy') => `<button class="copybtn" data-act="copytxt" data-t="${esc(text)}" aria-label="${esc(label)}: ${esc(text)}">📋 ${esc(label)}</button>`;
 const STAY_ICON = { in: '🔑', bf: '🍳', out: '🧳', until: '🌙' };
 const stayLines = (h, night, today) => `<ul class="stay">${stayInfo(S.plan, h, night, today).map(l => `<li class="s-${l.k}"><span aria-hidden="true">${STAY_ICON[l.k]}</span><span>${l.k === 'out' ? `<b>${esc(l.text)}</b>` : esc(l.text)}${l.limit ? `<small>${esc(l.limit)}</small>` : ''}</span></li>`).join('')}</ul>`;
@@ -539,7 +539,7 @@ function hotelCard(h, label, big, night) {
     ${h.address ? `<div class="cprow"><span class="addr${h.localAddress ? ' sub' : ''}">${h.localAddress ? '' : '📍 '}${esc(h.address)}</span>${copyBtn(h.address, h.localAddress ? 'Copy' : 'Copy address')}</div>` : ''}
     ${h.phone ? `<div class="evl">☎️ ${esc(h.phone)}</div>` : ''}
     ${notes ? `<div class="evl note">${esc(notes)}</div>` : ''}${tixBtns(h)}
-    <div class="actions"><button class="btn" data-act="taxi" data-id="${esc(h.id)}">🚕 Show taxi driver</button>${q ? mapA(q.q, c) : ''}${h.phone && telOf(h.phone) ? `<a class="btn" href="tel:${esc(telOf(h.phone))}">☎️ Call hotel</a>` : ''}</div>${big && isOrg() ? `<button class="linkbtn editbtn" data-act="edit" data-id="${esc(h.id)}">Change hotel / add tickets</button>` : ''}</div>`;
+    <div class="actions"><button class="btn" data-act="taxi" data-id="${esc(h.id)}">🚕 Show taxi driver</button>${mapA(stopOf(h, 'main').q || h.title, c)}${h.phone && telOf(h.phone) ? `<a class="btn" href="tel:${esc(telOf(h.phone))}">☎️ Call hotel</a>` : ''}</div>${big && isOrg() ? `<button class="linkbtn editbtn" data-act="edit" data-id="${esc(h.id)}">Change hotel / add tickets</button>` : ''}</div>`;
 }
 // On the day you move on: a slim reminder above tonight's hotel, until it's time to have left.
 function leavingStrip(h, n) {
@@ -714,145 +714,36 @@ function ask(q, label) {
   if (S.autoSpeak) speak(r.speak);
 }
 
-/* ---- Map tab: a real map (OpenStreetMap) with numbered pins, plus the list of places under it ---- */
-const LEAFLET_CSS = ['https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css', 'sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H'];
-let leafletLoad = null;
-function loadLeaflet() {
-  return leafletLoad ||= (async () => {
-    if (!document.getElementById('lfcss')) { const l = document.createElement('link'); l.id = 'lfcss'; l.rel = 'stylesheet'; l.href = LEAFLET_CSS[0]; l.integrity = LEAFLET_CSS[1]; l.crossOrigin = 'anonymous'; l.referrerPolicy = 'no-referrer'; document.head.appendChild(l); }
-    return loadScript('leaflet', 'L');
-  })().catch(e => { leafletLoad = null; throw e; });
-}
-// Address → map position, looked up once with OpenStreetMap's free search (Nominatim, max 1 a second) and remembered.
-const GEO = ls.get('tw-geo', {});
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function geocode(q, cc) {
-  const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=en&q=${encodeURIComponent(q)}${cc ? '&countrycodes=' + cc.toLowerCase() : ''}`;
-  const r = await fetch(u, { referrerPolicy: 'strict-origin-when-cross-origin', headers: { Accept: 'application/json' } });
-  if (!r.ok) throw new Error('lookup ' + r.status);
-  const j = await r.json(); const x = j && j[0]; const lat = x && +x.lat, lng = x && +x.lon;
-  return x && isFinite(lat) && isFinite(lng) ? [lat, lng] : null;
-}
-const GK = { main: ['lat', 'lng', 'geoq'], from: ['flat', 'flng', 'fgeoq'] };
-// The map spots for one plan item (main place, and the start for trains/flights), with a position if known.
-function pointsOf(e) {
-  const gq = geoQueries(e); const out = [];
-  for (const which of ['from', 'main']) {
-    const q = gq[which]; if (!q) continue; const [la, lo, qk] = GK[which];
-    const fixed = (e.geofix || []).includes(which);
-    let ll = null;
-    if (typeof e[la] === 'number' && typeof e[lo] === 'number' && (fixed || e[qk] === q)) ll = [e[la], e[lo]];
-    else if (Array.isArray(GEO[q])) ll = GEO[q];
-    out.push({ which, q, ll, fixed });
-  }
-  return out;
-}
-function savePin(e, which, ll, manual) {
-  const [la, lo, qk] = GK[which]; const q = geoQueries(e)[which] || '';
-  const d = { [la]: +ll[0].toFixed(6), [lo]: +ll[1].toFixed(6), [qk]: q.slice(0, 300) };
-  if (manual) d.geofix = [...new Set([...(e.geofix || []), which])];
-  if (q) { GEO[q] = [d[la], d[lo]]; ls.set('tw-geo', GEO); }
-  S.store.setPlan(S.tripId, e.id, d, true);
-}
-let geoRun = false;
-async function runGeo() {
-  if (geoRun || !S.planLoaded || !navigator.onLine || !S.tripId) return; geoRun = true; const tid = S.tripId;
-  try {
-    const todo = [];
-    for (const e of S.plan) {
-      if (e.hidden || !isDate(e.date)) continue;
-      for (const p of pointsOf(e)) {
-        const [la, , qk] = GK[p.which];
-        if (p.ll) { if (isOrg() && !p.fixed && (e[qk] !== p.q || typeof e[la] !== 'number')) savePin(e, p.which, p.ll); continue; }
-        if (GEO[p.q] === 0) continue; // looked up before and not found: an organiser can place it by hand
-        if (todo.some(t => t.p.q === p.q)) { todo.push({ e, p, dup: true }); continue; }
-        todo.push({ e, p });
-      }
-    }
-    if (!todo.length) return;
-    S.geoProg = { done: 0, total: Math.min(todo.length, 40) }; updateMap();
-    for (const { e, p, dup } of todo.slice(0, 40)) {
-      if (S.tripId !== tid || !navigator.onLine) break;
-      let ll = null;
-      if (GEO[p.q] !== undefined) ll = Array.isArray(GEO[p.q]) ? GEO[p.q] : null; // same address as one just looked up
-      else { try { ll = await geocode(p.q, cOf(e)); } catch (x) { console.error(x); break; } }
-      GEO[p.q] = ll || 0; ls.set('tw-geo', GEO);
-      if (ll && isOrg()) savePin(e, p.which, ll);
-      S.geoProg.done++; updateMap();
-      if (!dup) await sleep(1100);
-    }
-  } finally { geoRun = false; S.geoProg = null; updateMap(); }
-}
+/* ---- Map tab: the day's places in order, each opening in Google Maps ---- */
+try { localStorage.removeItem('tw-geo'); } catch (e) { }
+const stopOf = (e, which) => {
+  const text = e.kind === 'transport' || e.kind === 'flight' ? (which === 'from' ? e.from : e.to) : [e.title, e.place, e.address, e.localAddress, e.city].join(' ');
+  const c = stopCountry(text) || cOf(e); let q = mapQuery(e, which, c);
+  const [la, lo] = which === 'from' ? ['flat', 'flng'] : ['lat', 'lng'];
+  if (q && (e.geofix || []).includes(which) && typeof e[la] === 'number' && typeof e[lo] === 'number') q = `${e[la]},${e[lo]}`; // an organiser placed this one by hand
+  return { q, c };
+};
 // Everything to show for the chosen day (numbered in time order), or the whole trip (numbered by day).
 function mapPoints() {
   const ds = days(); const d = S.mapDay; const pts = []; const seen = new Set();
+  const towns = new Set(S.plan.filter(e => e.kind === 'hotel' && e.city).map(e => e.city.trim().toLowerCase())); // just a town name: fine to look at, too vague for a route
   const add = (e, x, which, n, extra = {}) => {
-    const pp = pointsOf(e).find(z => z.which === which); if (!pp) return;
-    const key = pp.q.toLowerCase(); if (seen.has(key)) return; seen.add(key);
+    const { q, c } = stopOf(e, which); if (!q) return; const key = q.toLowerCase();
     const st = which === 'from' ? e.from : e.kind === 'transport' || e.kind === 'flight' ? e.to : '';
-    pts.push({ n, e, x, which, q: pp.q, ll: pp.ll, hotel: e.kind === 'hotel',
-      title: e.kind === 'hotel' ? e.title : st ? `${e.title} · ${which === 'from' ? 'from' : 'to'} ${st}` : e.title,
-      time: x?.time || '', copy: e.kind === 'hotel' ? e.title : st || e.place || e.title, addr: e.kind === 'hotel' ? (e.localAddress || e.address || '') : (e.address || ''), ...extra });
+    const p = { n, e, x, which, q, c, hotel: e.kind === 'hotel', cut: e.kind === 'flight' && which === 'main',
+      title: e.kind === 'hotel' ? e.title : st ? `${e.title} · ${which === 'from' ? 'from' : 'to'} ${st}` : e.title, label: e.kind === 'hotel' ? e.title : st || e.place || e.title,
+      time: which === 'main' && st ? e.arrTime || x?.endTime || '' : x?.time || '', copy: e.kind === 'hotel' ? e.title : st || e.place || e.title, addr: e.kind === 'hotel' ? (e.localAddress || e.address || '') : (e.address || ''), ...extra };
+    p.vague = e.kind !== 'hotel' && towns.has(q.toLowerCase());
+    const was = pts[pts.length - 1]; if (which === 'from' && e.kind === 'transport' && was && d !== 'all' && was.label.toLowerCase() === p.label.toLowerCase()) return; // the trip starts where we already are
+    p.dup = seen.has(key); seen.add(key); pts.push(p);
   };
-  if (d === 'all') {
-    ds.forEach((day, i) => {
-      for (const x of eventsOn(S.plan, day)) { if (x.sub === 'arr' || x.sub === 'out') continue; for (const w of ['from', 'main']) add(x.e, x, w, i + 1, { day }); }
-    });
-  } else {
-    let n = 0;
-    for (const x of eventsOn(S.plan, d)) {
-      if (x.sub === 'arr' || x.e.kind === 'hotel') continue;
-      for (const w of ['from', 'main']) { const before = pts.length; add(x.e, x, w, n + 1); if (pts.length > before) n++; }
-    }
-    const h = hotelOn(S.plan, d) || S.plan.find(e => !e.hidden && e.kind === 'hotel' && e.until === d);
-    if (h) add(h, null, 'main', 0, { night: true });
+  if (d === 'all') ds.forEach((day, i) => { for (const x of eventsOn(S.plan, day)) { if (x.sub === 'arr' || x.sub === 'out') continue; for (const w of ['from', 'main']) add(x.e, x, w, i + 1, { day }); } });
+  else {
+    const last = hotelOn(S.plan, addDays(d, -1)); if (last) add(last, null, 'main', 0, { start: true, dupOk: true });
+    for (const x of planOn(S.plan, d)) { if (x.sub === 'arr') continue; for (const w of ['from', 'main']) add(x.e, x, w, 0); }
+    const h = hotelOn(S.plan, d); if (h) add(h, null, 'main', 0, { night: true });
   }
   return pts;
-}
-let MAP = null, MAPEL = null, MAPLAYER = null, MAPFIT = '';
-async function mountMap() {
-  const slot = document.getElementById('mapslot'); if (!slot) return;
-  if (!MAPEL) { MAPEL = document.createElement('div'); MAPEL.className = 'tripmap'; MAPEL.setAttribute('aria-label', 'Map of the trip'); }
-  if (MAPEL.parentElement !== slot) slot.prepend(MAPEL);
-  let L; try { L = await loadLeaflet(); } catch (e) { if (!MAP) slot.innerHTML = '<p class="mapmsg">The map needs internet the first time it opens. The list below still works.</p>'; return; }
-  if (!document.getElementById('mapslot')) return;
-  if (!MAP) {
-    MAP = L.map(MAPEL, { zoomControl: true, tap: true });
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors', referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(MAP);
-    MAP.attributionControl.setPrefix(false);
-    MAP.setView([30, 125], 4);
-    MAP.on('click', ev => { if (!S.pinMode) return; const pm = S.pinMode; S.pinMode = null; const e = S.plan.find(x => x.id === pm.id); if (e) { savePin(e, pm.which, [ev.latlng.lat, ev.latlng.lng], true); toast('Pin placed. Everyone will see it here.'); } MAPEL.classList.remove('placing'); });
-  }
-  setTimeout(() => { MAP.invalidateSize(); updateMap(); }, 30);
-}
-function popupHtml(p) {
-  const c = cOf(p.e); const links = mapLinks(p.q, c);
-  return `<div class="pop"><b>${p.hotel ? '🏨' : esc(String(p.n))}. ${esc(p.title)}</b>${p.time ? `<div>${esc(t12(p.time))}${p.day ? ' · ' + esc(dShort(p.day)) : ''}</div>` : p.day ? `<div>${esc(dShort(p.day))}</div>` : ''}${p.addr ? `<div class="muted">${esc(p.addr)}</div>` : ''}
-    <a class="btn primary" href="${esc(links[0].url)}" target="_blank" rel="noopener noreferrer">Open in ${esc(links[0].name)}</a>
-    <div class="popalt">${copyBtn(p.copy, 'Copy')}${links.slice(1).map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.name)}</a>`).join('')}</div>
-    ${isOrg() ? '<div class="muted small">Organisers: drag the pin to move it.</div>' : ''}</div>`;
-}
-function updateMap() {
-  const st = document.getElementById('geostat');
-  if (st) st.textContent = S.geoProg ? `Finding places on the map… ${S.geoProg.done} of ${S.geoProg.total}` : '';
-  if (!MAP || !window.L || !document.getElementById('mapslot')) return;
-  const L = window.L; if (MAPLAYER) MAPLAYER.remove(); MAPLAYER = L.layerGroup().addTo(MAP);
-  const pts = mapPoints(); const placed = pts.filter(p => p.ll);
-  for (const p of placed) {
-    const icon = L.divIcon({ className: 'pin' + (p.hotel ? ' pin-h' : '') + (S.mapDay === 'all' && !p.hotel ? ' pin-s' : ''), html: p.hotel ? '🏨' : esc(String(p.n)), iconSize: p.hotel ? [38, 38] : S.mapDay === 'all' ? [26, 26] : [34, 34] });
-    const m = L.marker(p.ll, { icon, draggable: isOrg(), title: p.title, keyboard: true, zIndexOffset: p.hotel ? 500 : 0 }).addTo(MAPLAYER);
-    m.bindPopup(popupHtml(p), { maxWidth: 290, minWidth: 230, autoPanPadding: [24, 24] });
-    if (isOrg()) m.on('dragend', ev => { const ll = ev.target.getLatLng(); savePin(p.e, p.which, [ll.lat, ll.lng], true); toast('Pin moved. Saved for everyone.'); });
-  }
-  // The day's route in order (dotted), or the hotels in order for the whole trip.
-  const line = S.mapDay === 'all' ? placed.filter(p => p.hotel).sort((a, b) => a.e.date.localeCompare(b.e.date)) : placed.filter(p => !p.hotel).concat(placed.filter(p => p.hotel));
-  if (line.length > 1) L.polyline(line.map(p => p.ll), { color: '#0d5c63', weight: 3, opacity: .75, dashArray: '6 8' }).addTo(MAPLAYER);
-  const key = S.mapDay + '|' + placed.map(p => p.ll.join()).join(';');
-  if (key !== MAPFIT && placed.length) {
-    MAPFIT = key;
-    if (placed.length === 1) MAP.setView(placed[0].ll, 15); else MAP.fitBounds(placed.map(p => p.ll), { padding: [36, 36], maxZoom: 16 });
-  }
-  const empty = document.getElementById('mapempty'); if (empty) empty.hidden = placed.length > 0 || !!S.geoProg;
 }
 /* ---- costs (view only, shown while the trip creator has the switch on in Splitwiser) ---- */
 const sgd = n => (n < 0 ? '-' : '') + 'S$' + Math.abs(Number(n) || 0).toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -870,19 +761,22 @@ function viewMap() {
   if (!S.mapDay || (S.mapDay !== 'all' && !ds.includes(S.mapDay))) S.mapDay = ds.includes(n.date) ? n.date : n.date < ds[0] ? ds[0] : 'all';
   const d = S.mapDay;
   const chips = `<div class="daychips" role="group" aria-label="Choose a day"><button data-act="mapday" data-d="all" class="${d === 'all' ? 'on' : ''}"><b>Whole trip</b><small>All places</small></button>${ds.map((x, i) => `<button data-act="mapday" data-d="${x}" class="${x === d ? 'on' : ''}"><b>${esc(relDay(x) === dShort(x) ? 'Day ' + (i + 1) : relDay(x))}</b><small>${esc(dShort(x))}</small></button>`).join('')}</div>`;
-  const pts = mapPoints();
+  const all = mapPoints(); const routes = d === 'all' ? [] : dayRoutes(all);
+  // The list shows each place once; tonight's hotel stays last even if the day also started there.
+  const night = all.find(p => p.night); let k = 0; const pts = all.filter(p => night && !p.night && p.hotel && p.q === night.q ? false : !p.dup || p.night); if (d !== 'all') for (const p of pts) if (!p.hotel) p.n = ++k;
+  const ext = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   const list = pts.map(p => {
-    const links = mapLinks(p.q, cOf(p.e));
+    const links = mapLinks(p.q, p.c); const abroad = ['CN', 'KR'].includes(p.c); const i = all.indexOf(p); const prev = d === 'all' || p.cut ? null : all.slice(0, i).reverse().find(z => z.q !== p.q);
+    const dirs = abroad ? '' : ext(gDir(p.q), '🧭 Directions from here') + (prev && !['CN', 'KR'].includes(prev.c) ? ext(gDir(p.q, prev.q, { mode: 'transit' }), '🚆 By train from the stop before') : '');
     return `<div class="maprow"><a class="mapmain" href="${esc(links[0].url)}" target="_blank" rel="noopener noreferrer">
-        <span class="mnum${p.hotel ? ' h' : ''}">${p.hotel ? '🏨' : esc(String(p.n))}</span><span class="mbody"><b>${esc(p.title)}</b><small>${p.time ? esc(t12(p.time)) + (p.day ? ' · ' : '') : ''}${p.day ? esc(dShort(p.day)) : ''}${p.night ? 'Tonight’s hotel' : ''}</small>${p.addr ? `<small>${esc(p.addr)}</small>` : ''}</span><span class="mgo">Open in<br>${esc(links[0].name)}</span></a>
-      <div class="mapalt">${copyBtn(p.copy, 'Copy')}${p.addr && p.addr !== p.copy ? copyBtn(p.addr, 'Copy address') : ''}${links.slice(1).map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.name)}</a>`).join('')}
-      ${!p.ll ? `<span class="muted small">Not on the map yet</span>${isOrg() ? `<button class="linkbtn" data-act="pinmode" data-id="${esc(p.e.id)}" data-w="${p.which}">📍 Put it on the map</button>` : ''}` : ''}</div></div>`;
+        <span class="mnum${p.hotel ? ' h' : ''}">${p.hotel ? '🏨' : esc(String(p.n))}</span><span class="mbody"><b>${esc(p.title)}</b><small>${p.time ? esc(t12(p.time)) + (p.day ? ' · ' : '') : ''}${p.day ? esc(dShort(p.day)) : ''}${p.night ? 'Tonight’s hotel' : p.start ? 'Where the day starts' : ''}</small>${p.addr ? `<small>${esc(p.addr)}</small>` : ''}</span><span class="mgo">Open in<br>${esc(links[0].name)}</span></a>
+      <div class="mapalt">${dirs}${links.slice(1).map(l => ext(l.url, esc(l.name) + (p.c === 'KR' && l.name.startsWith('Naver') ? ' (for directions)' : ''))).join('')}${copyBtn(p.copy, 'Copy')}${p.addr && p.addr !== p.copy ? copyBtn(p.addr, 'Copy address') : ''}</div></div>`;
   }).join('');
-  const notes = [pts.some(p => cOf(p.e) === 'CN') && 'In mainland China, Google Maps doesn’t work, so Amap (高德) is used.', pts.some(p => cOf(p.e) === 'KR') && 'In Korea, Naver Map or Kakao Map work best.'].filter(Boolean).join(' ');
+  const notes = [pts.some(p => p.c === 'KR') && 'In Korea, Google Maps can find places but can’t give driving or walking directions yet. Use Naver Map for those.', pts.some(p => p.c === 'CN') && 'Google Maps isn’t reliable in mainland China, so places there open in Amap (高德).'].filter(Boolean);
   return `${chips}<h2>${d === 'all' ? 'The whole trip' : esc(dayTitle(d, n.date))}</h2>
-    <div id="mapslot" class="mapslot"><p id="mapempty" class="mapmsg" hidden>No places with an address yet${d === 'all' ? '' : ' on this day'}.</p></div>
-    <p class="muted small" id="geostat" aria-live="polite"></p>
-    ${pts.length ? `<p class="muted small">${d === 'all' ? 'Numbers show the day of the trip; 🏨 are hotels.' : 'Numbers show the order of the day; 🏨 is where you sleep.'} Tap a pin or a place to open it in the map app. ${notes}</p><div class="stack">${list}</div>` : '<p class="muted">No places with an address on this day yet.</p>'}`;
+    ${routes.map((r, i) => `<a class="btn primary wide routebtn" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer"><span><b>🗺️ ${routes.length > 1 ? `Route ${i + 1} of ${routes.length}` : 'See the day’s route'} in Google Maps</b><small>${esc(r.stops.join(' → '))}</small></span></a>`).join('')}
+    ${notes.map(x => `<p class="notice">${esc(x)}</p>`).join('')}
+    ${pts.length ? `<p class="muted small">${d === 'all' ? 'Numbers show the day of the trip. Pick a day above to see its route.' : 'Places are in the order of the day.'} Tap a place to open it.${routes.length ? ' The day’s route opens as a drive. For trains, tap <b>By train from the stop before</b> under a place.' : ''}</p><div class="stack">${list}</div>` : '<p class="muted">No places with an address on this day yet.</p>'}`;
 }
 
 /* ---- organisers ---- */
@@ -1288,8 +1182,7 @@ document.addEventListener('click', async ev => {
     for (const p of S.plan.filter(p => p.imp === li.imp)) { delFiles(p.files); S.store.delPlan(t, p.id); }
     S.lastImport = null; ls.set('tw-lastimp', null); render(true); toast('Import undone');
   }
-  else if (a === 'mapday') { S.mapDay = b.dataset.d; S.pinMode = null; render(true); }
-  else if (a === 'pinmode') { S.pinMode = { id: b.dataset.id, which: b.dataset.w }; MAPEL?.classList.add('placing'); MAPEL?.scrollIntoView({ block: 'center', behavior: 'smooth' }); toast('Tap the map where it is.'); }
+  else if (a === 'mapday') { S.mapDay = b.dataset.d; render(true); }
   else if (a === 'add') editSheet(null, b.dataset.day);
   else if (a === 'edit') editSheet(b.dataset.id);
   else if (a === 'ics') { const c = ctx(); download((S.pub?.name || 'trip').replace(/[^\w -]+/g, '').trim().slice(0, 40) + ' plan.ics', icsFor(S.plan, days(), c.tz, S.pub?.name), 'text/calendar'); }

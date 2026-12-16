@@ -238,20 +238,9 @@ button.glrow{cursor:pointer}
 .mapalt a{font-weight:700;color:var(--teal);font-size:.9rem}
 @media (prefers-color-scheme:dark){.mapalt a{color:#6fd0c8}}
 .routebtn{margin-top:14px}
-/* real map */
-.mapslot{position:relative;margin-top:6px}
-.tripmap{height:52vh;min-height:300px;max-height:560px;border-radius:16px;border:2px solid var(--line);overflow:hidden;background:#e8e4da;z-index:0}
-.tripmap.placing{outline:4px solid var(--amber);cursor:crosshair}
-.mapmsg{background:var(--card);border:2px dashed var(--line);border-radius:14px;padding:14px;margin:0 0 8px}
-.pin{display:flex!important;align-items:center;justify-content:center;background:var(--teal);color:#fff;border:3px solid #fff;border-radius:50%;font-weight:700;font-size:15px;box-shadow:0 2px 6px rgba(0,0,0,.35)}
-.pin-s{font-size:12px;border-width:2px;background:#3f8f96}
-.pin-h{background:#fff;border-color:var(--amber);font-size:20px}
-.pop{display:grid;gap:6px;font:15px/1.35 "Atkinson Hyperlegible",system-ui,sans-serif;color:#1d1a16}
-.pop b{font-size:16px}.pop .muted{color:#5b554c}
-.pop .btn{min-height:44px;color:#fff;text-decoration:none}
-.popalt{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}.popalt a{font-weight:700;color:#0d5c63}
-.leaflet-container a.btn.primary{color:#fff}
-.leaflet-control-zoom a{width:40px!important;height:40px!important;line-height:40px!important;font-size:22px!important}
+.routebtn{height:auto;padding:12px 16px;text-align:left;justify-content:flex-start}
+.routebtn span{display:block;min-width:0}.routebtn b{display:block}.routebtn small{display:block;font-weight:400;font-size:.85rem;opacity:.92;overflow-wrap:anywhere}
+.mapalt a{display:inline-flex;align-items:center;min-height:40px}
 .mapmain{grid-template-columns:2.6rem 1fr auto}
 .mnum{display:flex;align-items:center;justify-content:center;width:2.2rem;height:2.2rem;border-radius:50%;background:var(--teal);color:#fff;font-weight:700}
 .mnum.h{background:var(--card);border:2px solid var(--amber)}

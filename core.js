@@ -261,6 +261,7 @@ export function matchTitles(s, entries) {
 }
 
 const RX = {
+  card: /\b(arrival|landing|immigration|disembarkation|entry|customs) (card|cards|form|forms)\b|\be-?arrival\b|\bsgac\b|\bvisit japan( web)?\b/,
   ticket: /\b(ticket|tickets|e-?ticket|qr|qr code|boarding pass|boarding passes|pass|voucher)\b/,
   help: /\b(lost|help|emergency|police|hospital|ambulance|sick|unwell|injured|hurt|doctor|clinic|contact|call|phone|number|organi[sz]er|missing|can'?t find|cannot find|where is everyone|separated)\b/,
   timenow: /\b(what time is it|what'?s the time|time now|local time|current time|what is the time)\b/,
@@ -315,6 +316,11 @@ export function answer(question, ctx) {
   const titles = matchTitles(s, ctx.entries);
   const nothing = d => `Nothing is planned yet for ${dayWords(d, today)}. Please ask ${org}.`;
 
+  if (has('card')) {
+    const all = arrivalCards(ctx.entries).filter(a => a.date >= today); const c = /\bsgac\b/.test(s) ? 'SG' : stopCountry(s); const xs = c ? all.filter(a => a.c === c) : all;
+    if (!xs.length) return R('card', c && ARRIVAL[c] ? `I can’t see a flight into ${ARRIVAL[c].name} in the plan, so there’s no arrival card to fill in.` : 'There are no more arrival cards to fill in for this trip.');
+    return R('card', xs.map(a => a.paper ? `${a.name}: fill in the paper card ${cardWhen(a)}.` : `${a.form}: fill it in ${cardWhen(a, ctx.now)}.`).join(' '), { arrival: xs.map(a => a.key) });
+  }
   if (has('ticket')) {
     // Tickets this person can open (ctx.canFile decides: theirs, everyone's, or all for organisers).
     const mineF = x => (x.e?.files || []).some(f => !ctx.canFile || ctx.canFile(f));
@@ -489,17 +495,26 @@ export const QUICK = [
   ['What’s next?', 'what is next'], ['Wake-up time tomorrow', 'what time must i wake up tomorrow'], ['Breakfast tomorrow', 'what time is breakfast tomorrow'],
   ['Today’s plan', 'what is the plan today'], ['Tomorrow’s plan', 'what is the plan tomorrow'], ['Train / bus / car', 'when is the next train'],
   ['Hotel tonight', 'which hotel tonight'], ['When do we leave tomorrow?', 'what time do we leave tomorrow'], ['Flight home', 'when is our flight home'],
-  ['Show my tickets', 'show my tickets'], ['I’m lost / need help', 'help i am lost']
+  ['Show my tickets', 'show my tickets'], ['Arrival cards', 'which arrival cards do we fill in'], ['I’m lost / need help', 'help i am lost']
 ];
 
 // ---- calendar file (.ics) so people get phone reminders without any server ----
-export function icsFor(entries, days, tz, tripName) {
+export function icsFor(entries, days, tz, tripName, today = '', only = '') {
   const esc = v => String(v || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, '\\n');
   const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Trip Wise//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:' + esc(tripName || 'Trip')];
   const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
   // Hotels: only a check-out reminder, and only when the hotel's time is what matters (not a flight that leaves before it).
   const cal = d => eventsOn(entries, d).filter(x => x.kind !== 'hotel' || (x.sub === 'out' && !checkOutInfo(entries, x.e)?.early));
-  for (const d of days) for (const x of cal(d)) {
+  // Arrival cards: an alert at 10 am on the day each form opens (or tomorrow, if it's open already).
+  for (const a of arrivalCards(entries)) {
+    let d = a.paper ? addDays(a.date, -1) : a.remind; let at = '100000';
+    if (d === a.remind && a.opensAt > '10:00') { if (a.opensAt <= '21:00') at = a.opensAt.replace(':', '') + '00'; else d = addDays(d, 1); }
+    if (today && d <= today) { d = addDays(today, 1); at = '100000'; } if (d > a.date) continue; if (d === a.date && a.time && toMin(a.time) < 600) at = '000500'; const sum = a.paper ? `${a.name}: paper arrival card` : `Fill in: ${a.form}`;
+    L.push('BEGIN:VEVENT', `UID:card-${a.key}@tripwise`, 'DTSTAMP:' + stamp, `DTSTART;TZID=${tz}:${d.replace(/-/g, '')}T${at}`, 'DURATION:PT15M', 'SUMMARY:' + esc(sum),
+      'DESCRIPTION:' + esc([a.paper || `Fill it in ${cardWhen(a)}.`, a.who, a.flights.length ? 'Flight: ' + a.flights.join(', ') : '', a.hotel ? 'First hotel: ' + [a.hotel.title, a.hotel.address].filter(Boolean).join(', ') : '', a.paper ? '' : 'Official site: ' + a.url].filter(Boolean).join('\n')),
+      ...(a.paper ? [] : ['URL:' + a.url]), 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + esc(sum), 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  }
+  if (only !== 'cards') for (const d of days) for (const x of cal(d)) {
     const tm = x.time; if (!isTime(tm)) continue;
     const st = d.replace(/-/g, '') + 'T' + tm.replace(':', '') + '00';
     let en = isTime(x.endTime) && x.endTime > tm ? d.replace(/-/g, '') + 'T' + x.endTime.replace(':', '') + '00' : null;
@@ -514,6 +529,50 @@ export function icsFor(entries, days, tz, tripName) {
   return L.join('\r\n');
 }
 
+
+// ===================== arrival cards =====================
+// Government arrival forms, worked out from the flights in the plan. Checked 16 Dec 2026 against the official sites and notices.
+// opens: how many days before landing the form accepts you (Japan has no limit, so it's shown a week before).
+export const ARRIVAL = {
+  CN: { name: 'China', form: 'China arrival card', url: 'https://s.nia.gov.cn/ArrivalCardFillingPC/entry-registation-home', opens: 3, hours: true, who: 'Everyone entering on a foreign passport.', tip: 'Save the QR code it gives you.' },
+  JP: { name: 'Japan', form: 'Visit Japan Web', url: 'https://www.vjw.digital.go.jp/main/#/vjwplo001', opens: 7, who: 'Covers immigration and customs. It’s optional, but faster than paper forms at the airport.', tip: 'Finish it before you fly and save the QR code.' },
+  KR: { name: 'Korea', form: 'Korea e-Arrival card', url: 'https://www.e-arrivalcard.go.kr/', opens: 3, who: 'Not needed if you have a valid K-ETA.', tip: 'Keep the confirmation on your phone.',
+    paper: { until: '2027-01-06', text: 'The online form is closed for maintenance until about 6 Jan 2027. Fill in the paper card on the plane or at the airport instead.' } },
+  SG: { name: 'Singapore', form: 'SG Arrival Card', url: 'https://eservices.ica.gov.sg/arrivalcard/sgac', opens: 2, who: 'Everyone landing in Singapore, including Singaporeans coming home.', tip: 'It’s free.' }
+};
+// Each time the group enters a country with a form: when they land, when to fill it in, and what to have ready.
+export function arrivalCards(entries) {
+  const legs = [];
+  for (const e of entries || []) {
+    if (!e || e.hidden || !isDate(e.date) || !(e.kind === 'flight' || e.kind === 'transport')) continue;
+    const to = stopCountry(e.to), from = stopCountry(e.from); if (!ARRIVAL[to] || to === from) continue;
+    if (e.kind === 'transport' && !from) continue; // trains and ferries only count when both ends are known
+    const time = e.kind === 'flight' ? e.arrTime : e.endTime; let date = isDate(e.arrDate) ? e.arrDate : e.date;
+    if (!isDate(e.arrDate) && isTime(time) && isTime(e.time) && time < e.time) date = addDays(date, 1);
+    legs.push({ c: to, date, time: isTime(time) ? time : '', e });
+  }
+  legs.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const out = [];
+  for (const l of legs) {
+    const no = l.e.flightNo || ''; const was = out.find(o => o.c === l.c && o.date === l.date);
+    if (was) { if (no && !was.flights.includes(no)) was.flights.push(no); continue; } // two groups landing the same day
+    const a = ARRIVAL[l.c]; const paper = a.paper && l.date <= a.paper.until ? a.paper.text : '';
+    // The first night: either that date, or the night before if we land after midnight.
+    const near = h => stopCountry([h.title, h.address, h.localAddress, h.city].join(' ')) === l.c;
+    const hotels = (entries || []).filter(h => h && !h.hidden && h.kind === 'hotel' && isDate(h.date));
+    const hotel = hotels.find(h => [l.date, addDays(l.date, -1)].includes(h.date) && near(h)) || null;
+    const stays = hotels.some(h => near(h) && h.date <= addDays(l.date, 1) && (h.until || h.date) >= l.date);
+    const next = legs.find(x => (x.date + x.time) > (l.date + l.time) && stopCountry(x.e.from) === l.c && diffDays(l.date, x.e.date) <= 1);
+    out.push({ key: l.c + '-' + l.date, c: l.c, ...a, paper, date: l.date, time: l.time, remind: addDays(l.date, -a.opens), opensAt: a.hours && isTime(l.time) ? l.time : '', flights: no ? [no] : [], hotel: l.c === 'SG' ? null : hotel, transit: !!next && !stays && l.c !== 'SG' });
+  }
+  return out;
+}
+// The ones to show now: from the day the form opens until a couple of hours after landing.
+export const cardsDue = (entries, now) => arrivalCards(entries).filter(a => now.date >= a.remind && diffDays(now.date, a.date) * 1440 + (a.time ? toMin(a.time) : 1380) + 120 > now.min);
+// Is the form taking answers yet? (China: from 72 hours before landing, so it opens at the landing time, 3 days earlier.)
+export const cardOpen = (a, now) => now.date > a.remind || (now.date === a.remind && (!a.opensAt || now.min >= toMin(a.opensAt)));
+// One line for the calendar, the Ask answer and the plan overview.
+export const cardWhen = (a, now) => now && !a.paper && a.c !== 'JP' && cardOpen(a, now) ? `now (you land on ${dShort(a.date)}${a.time ? ' at ' + t12(a.time) : ''})` : a.paper ? `on the plane or when you land on ${dShort(a.date)}` : a.c === 'JP' ? `any time before you fly (you land on ${dShort(a.date)})` : `from ${dShort(a.remind)} (you land on ${dShort(a.date)}${a.time ? ' at ' + t12(a.time) : ''})`;
 
 // ===================== planning chat (organisers) =====================
 // Understands plain instructions such as "move breakfast tomorrow to 9am, as the travel time to the train takes one hour",

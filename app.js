@@ -4,7 +4,7 @@ import { firebaseConfig, SPLITWISER_URL } from './config.js';
 import {
   KINDS, isDate, isTime, addDays, diffDays, nowIn, t12, dShort, dLong, dayTitle, eventsOn, hotelOn, tripDays, upcoming, happeningNow,
   answer, describe, QUICK, icsFor, tzGuess, TZ_PLACE, toMin, planCommand, PLAN_EXAMPLES,
-  countryOf, tripCountries, mapLinks, placeQueries, EMERGENCY, mapQuery, localName, localStop, stopCountry, gDir, dayRoutes,
+  countryOf, tripCountries, mapLinks, placeQueries, EMERGENCY, mapQuery, localName, localStop, stopCountry, arrivalCards, cardsDue, cardOpen, gDir, dayRoutes,
   planOn, nightOf, stayInfo, checkOutInfo, hasBreakfast, hotelNotes, withBreakfast
 } from './core.js';
 
@@ -573,7 +573,7 @@ function viewToday() {
   const nextBlock = nx ? `<div class="nextbox"><div class="lbl">Next${nx.day !== n.date ? ' · ' + esc(relDay(nx.day)) : ''}</div>${evCard(nx, { big: true })}
       <button class="btn speak" data-act="say" data-text="${esc('Next: ' + describe(nx))}">${IC.speaker} Read aloud</button></div>` : '';
   const notes = evs.filter(x => x.kind === 'note');
-  return `${out && tonight && out.id !== tonight.id ? leavingStrip(out, n) : ''}${hotelCard(tonight || leaving, tonight ? 'Tonight’s hotel' : 'Today’s hotel', true, tonight ? night : addDays(n.date, -1))}${top}${ticketStatus()}
+  return `${out && tonight && out.id !== tonight.id ? leavingStrip(out, n) : ''}${hotelCard(tonight || leaving, tonight ? 'Tonight’s hotel' : 'Today’s hotel', true, tonight ? night : addDays(n.date, -1))}${top}${cardsHtml()}${ticketStatus()}
     ${notes.map(x => `<div class="notice">📢 <b>${esc(x.title)}</b>${x.notes ? `<div>${esc(x.notes)}</div>` : ''}</div>`).join('')}
     ${cur.length ? `<div class="nowbox"><div class="lbl">Happening now</div>${cur.map(x => evCard(x, { big: true })).join('')}</div>` : ''}
     ${nextBlock}
@@ -585,6 +585,24 @@ function viewToday() {
     ${isOrg() ? `<button class="btn primary wide addbtn" data-act="add" data-day="${esc(n.date)}">+ Add to today’s plan</button>` : ''}
     ${moreHtml()}`;
 }
+// Arrival cards (China, Japan, Korea, Singapore): the link, what to have ready, and a tick that stays on this phone.
+const cardsDone = () => ls.get('tw-cards-' + S.tripId, {});
+function cardRow(a, { due = true } = {}) {
+  const done = !!cardsDone()[a.key]; const land = `You land on ${dShort(a.date)}${a.time ? ' at ' + t12(a.time) : ''}`;
+  if (done) return `<div class="acard done"><div class="ach"><b>✓ ${esc(a.form)}</b></div><div class="evl muted">Done on this phone. ${esc(a.paper ? 'Have it ready when you land.' : a.tip)}</div><button class="linkbtn" data-act="carddone" data-k="${esc(a.key)}">Undo</button></div>`;
+  const open = cardOpen(a, now());
+  return `<div class="acard"><div class="ach"><b>${esc(a.paper ? a.name + ': paper arrival card' : a.form)}</b></div>
+    <div class="evl">${esc(land)}.${a.paper ? '' : open ? ` <b>${a.c === 'JP' ? 'Fill it in before you fly.' : 'You can fill it in now.'}</b>` : ` The form opens ${now().date === a.remind ? 'today' : 'on <b>' + esc(dShort(a.remind)) + '</b>'}${a.opensAt ? ' at about ' + esc(t12(a.opensAt)) : ''}.`}</div>
+    ${a.paper ? `<div class="evl"><b>${esc(a.paper)}</b></div>` : ''}<div class="evl muted">${esc(a.transit ? 'Only needed if you leave the airport between flights.' : a.who)}</div>
+    ${due ? `<div class="evl">Have ready: passport${a.flights.length ? ', flight <b>' + esc(a.flights.join(' or ')) + '</b>' : ', flight number'}${a.hotel ? `, first hotel <b>${esc(a.hotel.title)}</b>` : a.c === 'SG' ? '' : ', your first hotel’s name and address (not in the plan yet)'}</div>
+    ${a.hotel ? `<div class="acopy">${copyBtn(a.hotel.title, 'Copy hotel')}${a.hotel.address ? copyBtn(a.hotel.address, 'Copy address') : ''}</div>` : ''}` : ''}
+    <div class="actions">${a.paper ? '' : `<a class="btn${open ? ' primary' : ''}" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${open ? 'Fill it in' : 'Official site'}</a>`}<button class="btn" data-act="carddone" data-k="${esc(a.key)}">✓ I’ve done mine</button></div></div>`;
+}
+function cardsHtml() {
+  const due = cardsDue(S.plan, now()); if (!due.length) return ''; const d = cardsDone(); const left = due.filter(a => !d[a.key]);
+  if (!left.length) return `<details class="emerg"><summary>🛂 Arrival cards · all done ✓</summary>${due.map(a => cardRow(a)).join('')}</details>`;
+  return `<div class="acards"><div class="lbl">🛂 Arrival cards to fill in</div>${left.map(a => cardRow(a)).join('')}${due.filter(a => d[a.key]).map(a => cardRow(a)).join('')}<p class="muted small">Each person needs their own. These official sites are free, so don’t pay anyone for them.</p></div>`;
+}
 // Bottom of Today: tickets, emergency numbers, reminders and reading settings.
 function moreHtml() {
   const tl = ticketList();
@@ -594,6 +612,7 @@ function moreHtml() {
     <details class="emerg"><summary>⚙️ Settings & reminders</summary>
       <h3>Reminders on your phone</h3><p class="muted">Adds every planned time to your phone’s calendar, with an alert 30 minutes before (and at wake-up time).</p>
       <button class="btn wide" data-act="ics">Add the trip to my calendar</button>
+      ${arrivalCards(S.plan).some(a => a.date >= now().date) ? '<p class="muted" style="margin-top:12px">Arrival cards are included. If you’ve already added the trip, you can add just those:</p><button class="btn wide" data-act="icscards">Add arrival card reminders</button>' : ''}
       <h3>Text size</h3>
       ${sizeBtns()}
       <label class="check"><input type="checkbox" data-act="autospeak" ${S.autoSpeak ? 'checked' : ''}> Read answers aloud automatically</label>
@@ -633,6 +652,7 @@ function viewDays() {
 function answerHtml(a, i) {
   const r = a.r;
   return `<div class="ans${i === 0 ? ' latest' : ''}"><p class="youasked">You asked: “${esc(a.q)}”</p><p class="head">${esc(r.head)}</p>
+    ${r.arrival?.length ? arrivalCards(S.plan).filter(a => r.arrival.includes(a.key)).map(a => cardRow(a, { due: false })).join('') : ''}
     ${r.cards.length ? `<div class="evs">${r.cards.slice(0, 6).map(x => evCard(x, { showDay: true, noEdit: true })).join('')}</div>` : ''}
     ${r.hotel ? hotelCard(r.hotel, r.intent === 'hotel' || r.intent === 'meal' ? 'Hotel' : 'Tonight’s hotel', false, r.night) : ''}${r.help ? emergencyHtml(true) : ''}
     <button class="btn speak" data-act="say" data-text="${esc(r.speak)}">${IC.speaker} Read aloud</button></div>`;
@@ -1196,7 +1216,8 @@ document.addEventListener('click', async ev => {
   else if (a === 'mapday') { S.mapDay = b.dataset.d; render(true); }
   else if (a === 'add') editSheet(null, b.dataset.day);
   else if (a === 'edit') editSheet(b.dataset.id);
-  else if (a === 'ics') { const c = ctx(); download((S.pub?.name || 'trip').replace(/[^\w -]+/g, '').trim().slice(0, 40) + ' plan.ics', icsFor(S.plan, days(), c.tz, S.pub?.name), 'text/calendar'); }
+  else if (a === 'ics' || a === 'icscards') { const c = ctx(), only = a === 'icscards' ? 'cards' : ''; download((S.pub?.name || 'trip').replace(/[^\w -]+/g, '').trim().slice(0, 40) + (only ? ' arrival cards.ics' : ' plan.ics'), icsFor(S.plan, days(), c.tz, S.pub?.name, now().date, only), 'text/calendar'); }
+  else if (a === 'carddone') { const d = cardsDone(); if (d[b.dataset.k]) delete d[b.dataset.k]; else d[b.dataset.k] = 1; ls.set('tw-cards-' + t, d); render(true); }
   else if (a === 'leave') { if (confirm('Leave this trip on this phone? You’ll need the link, your name and the group password to come back.')) { await S.store.leaveSeat(t); lostAccess(t); } }
   else if (a === 'showpw') { S.showPw = !S.showPw; render(true); }
   else if (a === 'setpw') pwSheet();

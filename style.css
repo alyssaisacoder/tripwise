@@ -303,3 +303,8 @@ html:is([data-fs="-1"],[data-fs="0"]) .askbig{padding:10px 14px;margin-top:14px}
 html[data-fs="-1"] :is(.lbl,.small,.dtag,.swtag,.nowtag,.pill,.dn,.tixbtn small){font-size:12px}
 /* Chinese or Korean name next to the English one */
 .loc{color:var(--ink)!important;font-weight:700}
+/* arrival cards */
+.acards{margin-top:16px;background:var(--ambersoft);border:2px solid var(--amber);border-radius:18px;padding:14px;display:grid;gap:10px}
+.acards>p{margin:0}.acard{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:12px 14px;margin-top:8px}
+.acards .acard{margin-top:0}.acard .ach b{font-size:1.1rem}.acard.done{opacity:.8}
+.acopy{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}.acard .actions .btn{flex:1 1 auto}

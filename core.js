@@ -803,17 +803,47 @@ export function tripCountries(entries, saved, tz) {
   if (!set.size && TZ_C[tz]) set.add(TZ_C[tz]);
   return [...set];
 }
-// Google Maps first everywhere except mainland China, where it isn't reliable (Amap first there).
-// Korea also gets Naver and Kakao: Google finds places there but has no driving or walking directions yet (checked Dec 2026).
-export function mapLinks(query, country) {
+// The map app that works best in each country: Amap in mainland China, Kakao Map in Korea, Google Maps elsewhere.
+// Amap needs its own app (its website asks for a login), so iPhones also get Apple Maps in China.
+export function mapLinks(query, country, iphone = false) {
   const q = encodeURIComponent(String(query || '').trim().slice(0, 200));
   const g = { name: 'Google Maps', url: `https://www.google.com/maps/search/?api=1&query=${q}` };
   const amap = { name: 'Amap (高德)', url: `https://uri.amap.com/search?keyword=${q}&callnative=1` };
-  const naver = { name: 'Naver Map', url: `https://map.naver.com/p/search/${q}` };
+  const apple = { name: 'Apple Maps', url: `https://maps.apple.com/?q=${q}` };
   const kakao = { name: 'Kakao Map', url: `https://map.kakao.com/link/search/${q}` };
-  if (country === 'CN') return [amap, g];
-  if (country === 'KR') return [g, naver, kakao];
+  if (country === 'CN') return iphone ? [amap, apple, g] : [amap, g];
+  if (country === 'KR') return [kakao, g];
   return [g];
+}
+// Local names for common airports, stations and sights, because Amap and Kakao often can't find the English ones.
+// Hotels aren't listed here: their local name is part of the plan. [what the English looks like, local name]
+const LOCAL = {
+  CN: [
+    [/pudong(?!.*(?:hotel|road|new area))/i, '上海浦东国际机场', 1], [/hongqiao.*(station|railway)/i, '上海虹桥站'], [/hongqiao/i, '上海虹桥国际机场', 1],
+    [/gaoqi.*(station|railway)/i, '厦门高崎站'], [/gaoqi|xiamen.*(airport|\(xmn\))/i, '厦门高崎国际机场', 1], [/xiamen ?(north|bei)/i, '厦门北站'], [/^xiamen( (railway )?station)?$/i, '厦门站'],
+    [/meizhou ?(west|xi)/i, '梅州西站'], [/(meixian|meizhou).*airport/i, '梅州梅县机场'], [/^meizhou( (railway )?station)?$/i, '梅州站'], [/(jieyang|chaoshan).*airport/i, '揭阳潮汕国际机场', 1], [/chaoshan/i, '潮汕站'], [/^shantou( (railway )?station)?$/i, '汕头站'],
+    [/beijing.*(daxing|\(pkx\))|daxing.*airport/i, '北京大兴国际机场'], [/beijing.*(capital|airport|\(pek\))/i, '北京首都国际机场', 1], [/baiyun.*airport|guangzhou.*(airport|\(can\))/i, '广州白云国际机场', 1], [/guangzhou ?(south|nan)/i, '广州南站'], [/bao'?an.*airport|shenzhen.*(airport|\(szx\))/i, '深圳宝安国际机场'], [/shenzhen ?(north|bei)/i, '深圳北站'],
+    [/xiaoshan|hangzhou.*(airport|\(hgh\))/i, '杭州萧山国际机场', 1], [/hangzhou ?(east|dong)/i, '杭州东站'], [/tianfu.*airport|\(tfu\)/i, '成都天府国际机场', 1], [/shuangliu|\(ctu\)/i, '成都双流国际机场', 1], [/chengdu ?(east|dong)/i, '成都东站'], [/harbin.*(airport|\(hrb\))/i, '哈尔滨太平国际机场'], [/shenyang.*(airport|\(she\))/i, '沈阳桃仙国际机场'],
+    [/^dabu\b/i, '大埔县'], [/qiaoxi/i, '桥溪古韵'], [/yannan ?fei/i, '雁南飞茶田'], [/nanhua ?youlu/i, '南华又庐'], [/tai'?an ?lou/i, '泰安楼'], [/hua'?e ?lou/i, '花萼楼'], [/chen ci ?hong/i, '陈慈黉故居'], [/xiaogongyuan/i, '汕头小公园'], [/laomagong/i, '老妈宫'], [/longhu ancient/i, '龙湖古寨'], [/fenghuang/i, '凤凰镇'],
+    [/guangji bridge/i, '广济桥'], [/paifang street/i, '潮州牌坊街'], [/gulangyu/i, '鼓浪屿'], [/nanputuo/i, '南普陀寺'], [/shapowei/i, '沙坡尾'], [/jimei school/i, '集美学村'], [/kaiyuan temple.*quanzhou|quanzhou.*kaiyuan/i, '泉州开元寺'], [/xunpu/i, '蟳埔村'], [/zhongshan road.*xiamen|xiamen.*zhongshan road/i, '厦门中山路步行街'], [/\bthe bund\b/i, '外滩'], [/yu ?yuan|yu garden/i, '豫园'], [/shanghai disney/i, '上海迪士尼乐园']
+  ],
+  KR: [
+    [/jeju.*(airport|\(cju\))/i, '제주국제공항'], [/lotte rent.*jeju|jeju auto ?house/i, '롯데렌터카 제주오토하우스'], [/seogwipo.*court/i, '제주지방법원 서귀포시법원'], [/jeju.*court/i, '제주지방법원'], [/incheon.*(airport|\(icn\))/i, '인천국제공항', 1], [/gimpo.*(airport|\(gmp\))/i, '김포국제공항'], [/gimhae|busan.*airport|\(pus\)/i, '김해국제공항'], [/^seoul station$/i, '서울역'], [/^busan station$/i, '부산역'],
+    [/seongsan ilchulbong|sunrise peak/i, '성산일출봉'], [/hallasan/i, '한라산'], [/dongmun.*market/i, '제주동문시장'], [/seogwipo.*(olle )?market/i, '서귀포매일올레시장'], [/osulloc/i, '오설록 티뮤지엄'], [/myeongdong/i, '명동'], [/gyeongbokgung/i, '경복궁']
+  ]
+};
+const SCRIPT = { CN: /[\u4e00-\u9fff][\u4e00-\u9fff\w·()（）\-]*/g, KR: /[\uac00-\ud7a3][\uac00-\ud7a3\w·\- ]*/g };
+const airportTerminal = (text, term) => (`${term || ''}`.match(/\d/) || `${text}`.match(/\b(?:terminal|t) ?(\d)\b/i)?.slice(1) || [])[0];
+// The Chinese or Korean name of a place: typed in the text itself ("Hua'e Lou (花萼楼)"), or from the list above. '' if not known.
+// A bare town name only counts as its station or airport when it's where a trip starts or ends (stop).
+const TOWN = /^(xiamen|meizhou|chaoshan|shantou|jeju|pudong|hongqiao)( city)?$/i;
+export function localName(text, country, term = '', stop = false) {
+  const t = String(text || '').trim(); if (!t || !SCRIPT[country]) return '';
+  const own = (t.match(SCRIPT[country]) || []).map(x => { x = x.trim(); while (/[)）]$/.test(x) && (x.match(/[(（]/g) || []).length < (x.match(/[)）]/g) || []).length) x = x.slice(0, -1); return x; }).filter(x => x.length > 1).sort((a, b) => b.length - a.length)[0];
+  if (own) return own;
+  if (!stop && TOWN.test(t)) return '';
+  const hit = LOCAL[country].find(([re]) => re.test(t)); if (!hit) return '';
+  const n = hit[2] && airportTerminal(t, term); return hit[1] + (n ? (country === 'CN' ? `T${n}航站楼` : ` 제${n}여객터미널`) : '');
 }
 // What to search for in a map app for one plan item (local-language address first, as taxi drivers and local maps prefer it).
 export function placeQueries(e) {
@@ -840,17 +870,28 @@ function stopQ(v, e) {
   return `${t} Station`;
 }
 const tidyPlace = v => String(v || '').replace(/\([^)]*\b(min|mins|minutes?|walk|on foot)\b[^)]*\)/gi, '').replace(/^\s*(near|around|opposite)\s+/i, '').replace(/\s+/g, ' ').trim();
+// The local name for where a trip or flight starts or ends.
+export const localStop = (e, which, country) => {
+  const v = String((which === 'from' ? e.from : e.to) || '').trim(); if (!v) return '';
+  if (e.kind !== 'flight') return localName(v, country, '', true);
+  return localName(/airport|机场|공항/i.test(v) ? v : v + ' Airport', country, which === 'from' ? e.fromTerminal : e.toTerminal, true);
+};
 // What to type into a map for one plan item: 'main' is the place itself (or where a trip ends), 'from' is where a trip starts.
 export function mapQuery(e, which = 'main', country = '') {
   if (!e) return '';
-  if (e.kind === 'transport' || e.kind === 'flight') return stopQ(which === 'from' ? e.from : e.to, e);
+  if (e.kind === 'transport' || e.kind === 'flight') return localStop(e, which, country) || stopQ(which === 'from' ? e.from : e.to, e);
   if (which === 'from') return '';
   if (e.kind === 'hotel') {
-    if (country === 'CN') return e.localAddress || [e.title, e.address || e.city].filter(Boolean).join(' ');
+    if (country === 'CN' || country === 'KR') {
+      const own = e.localAddress || localName([e.title, e.address].join(' '), country); if (own) return own;
+      if (country === 'KR') return /\d/.test(e.address || '') ? e.address : e.title; // Kakao turns English street addresses into Korean ones by itself
+      return [e.title, e.address || e.city].filter(Boolean).join(' ');
+    }
     const name = /\b(airbnb|apartment|guest ?house|homestay|villa)\b/i.test(e.title) && e.address ? '' : e.localAddress || e.title;
     return [name, e.address || e.city].filter(Boolean).join(', ');
   }
   if (e.localAddress) return e.localAddress;
+  const own = localName(e.place, country) || localName(e.address, country) || (e.place ? '' : localName(e.title, country)); if (own) return own;
   const place = e.place && !isGeneric(e.place) ? tidyPlace(e.place) : '';
   if (place) return [place, /\d/.test(e.address || '') ? e.address : e.city && !place.includes(e.city) ? e.city : ''].filter(Boolean).join(', ');
   return e.address || '';
@@ -864,7 +905,7 @@ export function gDir(to, from = '', { via = [], mode = '' } = {}) {
 }
 // The same place said two ways: "Tokyo Narita Airport" and "Narita Airport Terminal 1", or a hotel and a trip that starts at it.
 function sameStop(a, b) {
-  const x = a.q.toLowerCase(), y = b.q.toLowerCase(); if (x === y || a.label.toLowerCase() === b.label.toLowerCase()) return true;
+  const x = a.q.toLowerCase(), y = b.q.toLowerCase(); if (x === y || ((a.hotel || b.hotel) && a.label.toLowerCase() === b.label.toLowerCase())) return true;
   if (!/airport/.test(x) || !/airport/.test(y)) return false; const w = placeWords(x); return [...placeWords(y)].some(z => w.has(z));
 }
 // A day's stops as Google Maps routes. A flight starts a new route, stops in China and Korea are left out

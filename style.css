@@ -301,3 +301,5 @@ html:is([data-fs="-1"],[data-fs="0"]) h2{margin-top:22px}
 html:is([data-fs="-1"],[data-fs="0"]) .btn{min-height:44px;padding-top:6px;padding-bottom:6px}
 html:is([data-fs="-1"],[data-fs="0"]) .askbig{padding:10px 14px;margin-top:14px}
 html[data-fs="-1"] :is(.lbl,.small,.dtag,.swtag,.nowtag,.pill,.dn,.tixbtn small){font-size:12px}
+/* Chinese or Korean name next to the English one */
+.loc{color:var(--ink)!important;font-weight:700}

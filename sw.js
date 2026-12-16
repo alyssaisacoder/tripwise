@@ -1,5 +1,5 @@
 // Keeps Trip Wise opening without signal. Plan data itself is kept on each phone by Firebase.
-const CACHE = 'tripwise-v13';
+const CACHE = 'tripwise-v14';
 const SHELL = ['./', './index.html', './style.css', './app.js', './core.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

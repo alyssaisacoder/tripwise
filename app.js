@@ -4,7 +4,7 @@ import { firebaseConfig, SPLITWISER_URL } from './config.js';
 import {
   KINDS, isDate, isTime, addDays, diffDays, nowIn, t12, dShort, dLong, dayTitle, eventsOn, hotelOn, tripDays, upcoming, happeningNow,
   answer, describe, QUICK, icsFor, tzGuess, TZ_PLACE, toMin, planCommand, PLAN_EXAMPLES,
-  countryOf, tripCountries, mapLinks, placeQueries, EMERGENCY, mapQuery, stopCountry, gDir, dayRoutes,
+  countryOf, tripCountries, mapLinks, placeQueries, EMERGENCY, mapQuery, localName, localStop, stopCountry, gDir, dayRoutes,
   planOn, nightOf, stayInfo, checkOutInfo, hasBreakfast, hotelNotes, withBreakfast
 } from './core.js';
 
@@ -497,6 +497,8 @@ function evCard(x, o = {}) {
   const past = o.today && !o.current?.has(x.key) && (toMin(x.endTime) ?? toMin(x.time)) != null && (toMin(x.endTime) ?? (toMin(x.time) + 60)) < o.nowMin;
   const lines = [];
   if (x.kind === 'transport' && (x.from || x.to)) lines.push(`${esc(x.from || '?')} → ${esc(x.to || '?')}`);
+  if ((x.kind === 'transport' || x.kind === 'flight') && x.sub !== 'arr') { const l = ['from', 'main'].map(w => shown(stopOf(e, w).local, e.from, e.to)); if (l[0] || l[1]) lines.push(`<span class="loc">${esc([l[0] || e.from, l[1] || e.to].filter(Boolean).join(' → '))}</span>`); }
+  else if (!['hotel', 'transport', 'flight', 'wake', 'note'].includes(x.kind)) { const l = shown(stopOf(e, 'main').local, e.title, e.place, e.address); if (l) lines.push(`<span class="loc">${esc(l)}</span>`); }
   if (x.kind === 'transport' && x.endTime) lines.push(`Arrives ${esc(t12(x.endTime))}`);
   if (x.kind === 'flight') {
     if (x.sub === 'arr') lines.push(`Arrive ${esc(e.to || '')}${e.toTerminal ? ' · Terminal ' + esc(e.toTerminal) : ''}`);
@@ -511,7 +513,7 @@ function evCard(x, o = {}) {
   if (x.meet || x.meetTime) lines.push(`<span class="meet">👋 Meet${x.meet ? ' at ' + esc(x.meet) : ''}${x.meetTime ? ' at <b>' + esc(t12(x.meetTime)) + '</b>' : ''}</span>`);
   if (x.bring) lines.push(`🎒 Bring: ${esc(x.bring)}`);
   if (x.notes) lines.push(`<span class="note">${esc(x.notes)}</span>`);
-  if (e.kind !== 'hotel' && x.sub !== 'arr') { const { q, c } = stopOf(e, 'main'); if (q) { const name = placeQueries(e).slice(-1)[0]?.label || q; lines.push(mapLinks(q, c).slice(0, c === 'KR' ? 2 : 1).map((l, i) => `<a class="maplink" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${i ? '' : '🗺️ ' + esc(name) + ' · '}${esc(l.name)}</a>`).join(' · ')); } }
+  if (e.kind !== 'hotel' && x.sub !== 'arr') { const { q, c } = stopOf(e, 'main'); if (q) { const name = placeQueries(e).slice(-1)[0]?.label || q; lines.push(linksFor(q, c).slice(0, c === 'KR' || c === 'CN' ? 2 : 1).map((l, i) => `<a class="maplink" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${i ? '' : '🗺️ ' + esc(name) + ' · '}${esc(l.name)}</a>`).join(' · ')); } }
   const tix = x.sub !== 'arr' && x.sub !== 'out' ? tixBtns(e) : ''; if (tix) lines.push(tix);
   const dayTag = o.showDay && x.day ? `<span class="dtag">${esc(relDay(x.day))}</span>` : '';
   const tag = isOrg() && e.src === 'sw' ? '<span class="swtag">From Splitwiser</span>' : '';
@@ -525,7 +527,8 @@ function evCard(x, o = {}) {
 // Countries in this trip (for picking map apps and emergency numbers).
 const tripC = () => tripCountries(S.plan, S.info?.countries || S.swTrip?.countries, tz());
 const cOf = e => countryOf([e.title, e.place, e.address, e.localAddress, e.city, e.from, e.to].filter(Boolean).join(' '), tripC(), tz());
-const mapA = (q, c, cls = 'btn') => mapLinks(q, c).slice(0, c === 'KR' ? 2 : 1).map(l => `<a class="${cls}" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">🗺️ ${esc(l.name)}</a>`).join('');
+const linksFor = (q, c) => mapLinks(q, c, isIOS());
+const mapA = (q, c, cls = 'btn') => linksFor(q, c).slice(0, c === 'KR' || c === 'CN' ? 2 : 1).map(l => `<a class="${cls}" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">🗺️ ${esc(l.name)}</a>`).join('');
 const copyBtn = (text, label = 'Copy') => `<button class="copybtn" data-act="copytxt" data-t="${esc(text)}" aria-label="${esc(label)}: ${esc(text)}">📋 ${esc(label)}</button>`;
 const STAY_ICON = { in: '🔑', bf: '🍳', out: '🧳', until: '🌙' };
 const stayLines = (h, night, today) => `<ul class="stay">${stayInfo(S.plan, h, night, today).map(l => `<li class="s-${l.k}"><span aria-hidden="true">${STAY_ICON[l.k]}</span><span>${l.k === 'out' ? `<b>${esc(l.text)}</b>` : esc(l.text)}${l.limit ? `<small>${esc(l.limit)}</small>` : ''}</span></li>`).join('')}</ul>`;
@@ -721,20 +724,28 @@ const stopOf = (e, which) => {
   const c = stopCountry(text) || cOf(e); let q = mapQuery(e, which, c);
   const [la, lo] = which === 'from' ? ['flat', 'flng'] : ['lat', 'lng'];
   if (q && (e.geofix || []).includes(which) && typeof e[la] === 'number' && typeof e[lo] === 'number') q = `${e[la]},${e[lo]}`; // an organiser placed this one by hand
-  return { q, c };
+  return { q, c, local: localOf(e, which, c) };
 };
+// The Chinese or Korean name to show next to the English one ('' elsewhere, or if it's already in the text).
+function localOf(e, which, c) {
+  if (c !== 'CN' && c !== 'KR') return '';
+  const trip = e.kind === 'transport' || e.kind === 'flight';
+  const n = trip ? localStop(e, which, c) : e.kind === 'hotel' ? e.localAddress || '' : e.localAddress || localName(e.place, c) || localName(e.address, c) || (e.place ? '' : localName(e.title, c));
+  return n;
+}
+const shown = (n, ...texts) => n && !texts.some(t => String(t || '').includes(n)) ? n : '';
 // Everything to show for the chosen day (numbered in time order), or the whole trip (numbered by day).
 function mapPoints() {
   const ds = days(); const d = S.mapDay; const pts = []; const seen = new Set();
   const towns = new Set(S.plan.filter(e => e.kind === 'hotel' && e.city).map(e => e.city.trim().toLowerCase())); // just a town name: fine to look at, too vague for a route
   const add = (e, x, which, n, extra = {}) => {
-    const { q, c } = stopOf(e, which); if (!q) return; const key = q.toLowerCase();
+    const { q, c, local } = stopOf(e, which); if (!q) return; const key = q.toLowerCase();
     const st = which === 'from' ? e.from : e.kind === 'transport' || e.kind === 'flight' ? e.to : '';
-    const p = { n, e, x, which, q, c, hotel: e.kind === 'hotel', cut: e.kind === 'flight' && which === 'main',
+    const p = { n, e, x, which, q, c, local, hotel: e.kind === 'hotel', cut: e.kind === 'flight' && which === 'main',
       title: e.kind === 'hotel' ? e.title : st ? `${e.title} · ${which === 'from' ? 'from' : 'to'} ${st}` : e.title, label: e.kind === 'hotel' ? e.title : st || e.place || e.title,
-      time: which === 'main' && st ? e.arrTime || x?.endTime || '' : x?.time || '', copy: e.kind === 'hotel' ? e.title : st || e.place || e.title, addr: e.kind === 'hotel' ? (e.localAddress || e.address || '') : (e.address || ''), ...extra };
+      time: which === 'main' && st ? e.arrTime || x?.endTime || '' : x?.time || '', copy: local || (e.kind === 'hotel' ? e.title : st || e.place || e.title), addr: e.kind === 'hotel' ? (e.localAddress || e.address || '') : (e.address || ''), ...extra };
     p.vague = e.kind !== 'hotel' && towns.has(q.toLowerCase());
-    const was = pts[pts.length - 1]; if (which === 'from' && e.kind === 'transport' && was && d !== 'all' && was.label.toLowerCase() === p.label.toLowerCase()) return; // the trip starts where we already are
+    const was = pts[pts.length - 1]; if (which === 'from' && e.kind === 'transport' && was && d !== 'all' && was.label.toLowerCase() === p.label.toLowerCase() && (was.hotel || was.q === p.q)) return; // the trip starts where we already are
     p.dup = seen.has(key); seen.add(key); pts.push(p);
   };
   if (d === 'all') ds.forEach((day, i) => { for (const x of eventsOn(S.plan, day)) { if (x.sub === 'arr' || x.sub === 'out') continue; for (const w of ['from', 'main']) add(x.e, x, w, i + 1, { day }); } });
@@ -766,13 +777,13 @@ function viewMap() {
   const night = all.find(p => p.night); let k = 0; const pts = all.filter(p => night && !p.night && p.hotel && p.q === night.q ? false : !p.dup || p.night); if (d !== 'all') for (const p of pts) if (!p.hotel) p.n = ++k;
   const ext = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   const list = pts.map(p => {
-    const links = mapLinks(p.q, p.c); const abroad = ['CN', 'KR'].includes(p.c); const i = all.indexOf(p); const prev = d === 'all' || p.cut ? null : all.slice(0, i).reverse().find(z => z.q !== p.q);
+    const links = linksFor(p.q, p.c); const abroad = ['CN', 'KR'].includes(p.c); const i = all.indexOf(p); const prev = d === 'all' || p.cut ? null : all.slice(0, i).reverse().find(z => z.q !== p.q);
     const dirs = abroad ? '' : ext(gDir(p.q), '🧭 Directions from here') + (prev && !['CN', 'KR'].includes(prev.c) ? ext(gDir(p.q, prev.q, { mode: 'transit' }), '🚆 By train from the stop before') : '');
     return `<div class="maprow"><a class="mapmain" href="${esc(links[0].url)}" target="_blank" rel="noopener noreferrer">
-        <span class="mnum${p.hotel ? ' h' : ''}">${p.hotel ? '🏨' : esc(String(p.n))}</span><span class="mbody"><b>${esc(p.title)}</b><small>${p.time ? esc(t12(p.time)) + (p.day ? ' · ' : '') : ''}${p.day ? esc(dShort(p.day)) : ''}${p.night ? 'Tonight’s hotel' : p.start ? 'Where the day starts' : ''}</small>${p.addr ? `<small>${esc(p.addr)}</small>` : ''}</span><span class="mgo">Open in<br>${esc(links[0].name)}</span></a>
-      <div class="mapalt">${dirs}${links.slice(1).map(l => ext(l.url, esc(l.name) + (p.c === 'KR' && l.name.startsWith('Naver') ? ' (for directions)' : ''))).join('')}${copyBtn(p.copy, 'Copy')}${p.addr && p.addr !== p.copy ? copyBtn(p.addr, 'Copy address') : ''}</div></div>`;
+        <span class="mnum${p.hotel ? ' h' : ''}">${p.hotel ? '🏨' : esc(String(p.n))}</span><span class="mbody"><b>${esc(p.title)}</b><small>${p.time ? esc(t12(p.time)) + (p.day ? ' · ' : '') : ''}${p.day ? esc(dShort(p.day)) : ''}${p.night ? 'Tonight’s hotel' : p.start ? 'Where the day starts' : ''}</small>${shown(p.local, p.title, p.addr) ? `<small class="loc">${esc(p.local)}</small>` : ''}${p.addr ? `<small>${esc(p.addr)}</small>` : ''}</span><span class="mgo">Open in<br>${esc(links[0].name)}</span></a>
+      <div class="mapalt">${dirs}${links.slice(1).map(l => ext(l.url, esc(l.name))).join('')}${copyBtn(p.copy, p.local ? (p.c === 'CN' ? 'Copy Chinese name' : 'Copy Korean name') : 'Copy')}${p.addr && p.addr !== p.copy ? copyBtn(p.addr, 'Copy address') : ''}</div></div>`;
   }).join('');
-  const notes = [pts.some(p => p.c === 'KR') && 'In Korea, Google Maps can find places but can’t give driving or walking directions yet. Use Naver Map for those.', pts.some(p => p.c === 'CN') && 'Google Maps isn’t reliable in mainland China, so places there open in Amap (高德).'].filter(Boolean);
+  const notes = [pts.some(p => p.c === 'KR') && 'Places in Korea open in Kakao Map.', pts.some(p => p.c === 'CN') && `Places in mainland China open in Amap (高德), searched by their Chinese name. You need the Amap app for this${isIOS() ? ', or use Apple Maps' : ''}.`].filter(Boolean);
   return `${chips}<h2>${d === 'all' ? 'The whole trip' : esc(dayTitle(d, n.date))}</h2>
     ${routes.map((r, i) => `<a class="btn primary wide routebtn" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer"><span><b>🗺️ ${routes.length > 1 ? `Route ${i + 1} of ${routes.length}` : 'See the day’s route'} in Google Maps</b><small>${esc(r.stops.join(' → '))}</small></span></a>`).join('')}
     ${notes.map(x => `<p class="notice">${esc(x)}</p>`).join('')}
@@ -972,9 +983,9 @@ function pwSheet() {
 // Add / change a plan item (organisers only).
 const FIELDS = {
   wake: ['title', 'date', 'until', 'time', 'notes'],
-  meal: ['title', 'date', 'until', 'time', 'endTime', 'place', 'address', 'meet', 'meetTime', 'notes'],
+  meal: ['title', 'date', 'until', 'time', 'endTime', 'place', 'address', 'localAddress', 'meet', 'meetTime', 'notes'],
   meet: ['title', 'date', 'until', 'time', 'place', 'bring', 'notes'],
-  activity: ['title', 'date', 'time', 'endTime', 'place', 'address', 'meet', 'meetTime', 'bring', 'notes'],
+  activity: ['title', 'date', 'time', 'endTime', 'place', 'address', 'localAddress', 'meet', 'meetTime', 'bring', 'notes'],
   transport: ['title', 'from', 'to', 'date', 'time', 'endTime', 'meet', 'meetTime', 'bring', 'notes'],
   flight: ['title', 'flightNo', 'airline', 'from', 'to', 'date', 'time', 'fromTerminal', 'arrDate', 'arrTime', 'toTerminal', 'seats', 'gate', 'meet', 'meetTime', 'bring', 'notes'],
   hotel: ['title', 'date', 'time', 'until', 'endTime', 'address', 'localAddress', 'phone', 'city', 'notes'],
@@ -997,7 +1008,7 @@ function label(kind, f) {
   const L = {
     title: kind === 'hotel' ? 'Hotel name' : kind === 'note' ? 'Notice (short)' : 'What', date: kind === 'hotel' ? 'Check-in date' : kind === 'flight' ? 'Departure date' : 'Date',
     until: kind === 'hotel' ? 'Check-out date' : 'Repeat every day until (optional)', time: kind === 'hotel' ? 'Check-in time' : kind === 'flight' ? 'Departs (local time)' : kind === 'transport' ? 'Departs' : 'Time',
-    endTime: kind === 'hotel' ? 'Check-out time' : kind === 'transport' ? 'Arrives (optional)' : 'Ends (optional)', place: 'Place', address: 'Address', localAddress: 'Address in the local language (shown to taxi drivers)',
+    endTime: kind === 'hotel' ? 'Check-out time' : kind === 'transport' ? 'Arrives (optional)' : 'Ends (optional)', place: 'Place', address: 'Address', localAddress: kind === 'hotel' ? 'Name or address in the local language (for maps and taxi drivers)' : 'Name in the local language (optional, for maps)',
     phone: 'Phone', city: 'City', meet: 'Meeting point', meetTime: 'Meet at (time)', bring: 'What to bring', notes: kind === 'note' ? 'Details' : 'Notes',
     from: 'From', to: 'To', flightNo: 'Flight no.', airline: 'Airline', fromTerminal: 'Departure terminal', toTerminal: 'Arrival terminal', arrDate: 'Arrival date', arrTime: 'Arrives (local time)', seats: 'Seats', gate: 'Gate'
   };
@@ -1104,7 +1115,7 @@ function editSheet(id, preDay) {
     const get = n => { const i = f.querySelector(`[name=${n}]`); return i ? stripLinks(i.value.trim()).slice(0, MAX[n] || 300) : ''; };
     if (synced) {
       const d = {}; for (const k of EXTRAS) { if (!FIELDS[kind].includes(k) && k !== 'localAddress') continue; const v = get(k); d[k] = v || S.store.del(); }
-      if (kind !== 'hotel') delete d.localAddress; else d.notes = withBreakfast(get('notes'), sh.querySelector('#ebf')?.checked).slice(0, 1000) || S.store.del();
+      if (!FIELDS[kind].includes('localAddress')) delete d.localAddress; if (kind === 'hotel') d.notes = withBreakfast(get('notes'), sh.querySelector('#ebf')?.checked).slice(0, 1000) || S.store.del();
       if (kind === 'transport') { const v = get('endTime'); if (v && !isTime(v)) return err('Check the arrival time.'); if (v !== (cur.endTime || '')) { d.endTime = v || S.store.del(); d.own = [...new Set([...(cur.own || []), 'endTime'])]; } }
       for (const k of ['meetTime']) if (d[k] && typeof d[k] === 'string' && !isTime(d[k])) return err('Check the meeting time.');
       d.hidden = !!f.hidden?.checked; if (!(await withFiles(d))) return; S.store.setPlan(S.tripId, cur.id, d, true); closeSheet(); toast('Saved'); return;
